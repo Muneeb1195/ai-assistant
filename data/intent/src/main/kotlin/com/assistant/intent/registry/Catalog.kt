@@ -135,6 +135,24 @@ object Catalog {
                 ParamSpec("query", "The exact search text the user asked about.", ParamType.STRING),
             ),
         ),
+        ToolDefinition(
+            id = ToolId("query.define"),
+            title = "Dictionary",
+            domain = ToolDomain.QUERY,
+            description = "Look up the English definition of a word.",
+            params = listOf(
+                ParamSpec("word", "The word to define.", ParamType.STRING),
+            ),
+        ),
+        ToolDefinition(
+            id = ToolId("query.datemath"),
+            title = "Date math",
+            domain = ToolDomain.QUERY,
+            description = "Calculate days until a date, date offsets, or days between two dates.",
+            params = listOf(
+                ParamSpec("expression", "The date math expression.", ParamType.STRING),
+            ),
+        ),
 
         // ---- MESSAGE ----------------------------------------------------
         ToolDefinition(
@@ -180,6 +198,15 @@ object Catalog {
                 ParamSpec("mode", "Driving, walking, cycling or transit, if specified.", ParamType.STRING, required = false),
             ),
         ),
+        ToolDefinition(
+            id = ToolId("navigation.nearby"),
+            title = "Nearby places",
+            domain = ToolDomain.NAVIGATION,
+            description = "Find nearby places such as coffee shops, gas stations, or pharmacies.",
+            params = listOf(
+                ParamSpec("query", "Type of place to search nearby.", ParamType.STRING),
+            ),
+        ),
 
         // ---- MEDIA ------------------------------------------------------
         ToolDefinition(
@@ -210,6 +237,15 @@ object Catalog {
             domain = ToolDomain.MEDIA,
             description = "Go back to the previous song or track.",
         ),
+        ToolDefinition(
+            id = ToolId("media.youtube"),
+            title = "YouTube search",
+            domain = ToolDomain.MEDIA,
+            description = "Search or play a video on YouTube.",
+            params = listOf(
+                ParamSpec("query", "What to search or play on YouTube.", ParamType.STRING),
+            ),
+        ),
 
         // ---- APP --------------------------------------------------------
         ToolDefinition(
@@ -219,6 +255,15 @@ object Catalog {
             description = "Open an installed application by name.",
             params = listOf(
                 ParamSpec("appName", "The app to open, e.g. Spotify or Maps.", ParamType.STRING),
+            ),
+        ),
+        ToolDefinition(
+            id = ToolId("web.open"),
+            title = "Open website",
+            domain = ToolDomain.APP,
+            description = "Open a website URL in the browser.",
+            params = listOf(
+                ParamSpec("url", "Domain or URL to open, e.g. github.com.", ParamType.STRING),
             ),
         ),
         ToolDefinition(

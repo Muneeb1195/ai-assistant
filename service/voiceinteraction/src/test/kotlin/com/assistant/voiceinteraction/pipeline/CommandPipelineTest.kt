@@ -173,4 +173,27 @@ class CommandPipelineTest {
         assertThat(call.toolId.value).isEqualTo("device.flashlight")
         assertThat((call.args["enabled"] as Arg.Bool).enabled).isFalse()
     }
+
+    @Test
+    fun `quickAnswer fallback answers factual question when no AI is active, and yields to AI when ready`() = runBlocking {
+        val noAi = CommandPipeline(
+            resolver = IntentResolver(clock = clock),
+            executor = executor,
+            ai = { null },
+            quickAnswer = { "Nikola Tesla was an inventor." },
+        )
+        val webResult = noAi.handle("who is Nikola Tesla")
+        assertThat(webResult).isInstanceOf(CommandResult.Chat::class.java)
+        assertThat((webResult as CommandResult.Chat).text).isEqualTo("Nikola Tesla was an inventor.")
+
+        val withAi = CommandPipeline(
+            resolver = IntentResolver(clock = clock),
+            executor = executor,
+            ai = { ChatHandler(FakeChatEngine(reply = "AI answer")) },
+            quickAnswer = { "Web fallback" },
+        )
+        val aiResult = withAi.handle("who is Nikola Tesla")
+        assertThat(aiResult).isInstanceOf(CommandResult.Chat::class.java)
+        assertThat((aiResult as CommandResult.Chat).text).isEqualTo("AI answer")
+    }
 }

@@ -40,7 +40,11 @@ data class ConversationContext(
         val calcVal = when (id) {
             "query.calculate" -> {
                 val expr = (call.args["expression"] as? Arg.Text)?.value
-                (expr?.let { Calculator.evaluate(it) } as? Calculator.Result.Value)?.number ?: lastCalcValue
+                when (val res = expr?.let { Calculator.evaluate(it) }) {
+                    is Calculator.Result.Value -> res.number
+                    is Calculator.Result.TextAnswer -> res.numericValue ?: lastCalcValue
+                    else -> lastCalcValue
+                }
             }
             "query.convert" -> {
                 val expr = (call.args["expression"] as? Arg.Text)?.value

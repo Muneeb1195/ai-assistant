@@ -85,11 +85,14 @@ class IntentToolExecutor(
             "calendar.add" -> addCalendarEvent(call)
             "call.dial" -> dial(call)
             "navigation.start" -> navigate(call)
+            "navigation.nearby" -> nearby(call)
             "message.sms" -> sms(call)
             "message.whatsapp" -> whatsapp(call)
             "app.open" -> openApp(call)
+            "web.open" -> openWebsite(call)
             "camera.open" -> openCamera(call)
             "media.play" -> mediaPlay(call)
+            "media.youtube" -> searchYouTube(call)
             "media.pause" -> dispatchMediaKey("media.pause", KeyEvent.KEYCODE_MEDIA_PAUSE, "Paused")
             "media.next" -> dispatchMediaKey("media.next", KeyEvent.KEYCODE_MEDIA_NEXT, "Skipped to next track")
             "media.previous" -> dispatchMediaKey("media.previous", KeyEvent.KEYCODE_MEDIA_PREVIOUS, "Back to previous track")
@@ -99,11 +102,13 @@ class IntentToolExecutor(
             "settings.open" -> openSettings(call)
             "query.time" -> tellTime(call)
             "query.date" -> tellDate(call)
+            "query.datemath" -> dateMath(call)
             "query.calculate" -> calculate(call)
             "query.convert" -> convertUnits(call)
             "query.random" -> randomQuery(call)
             "query.battery" -> tellBattery(call)
             "query.search" -> search(call)
+            "query.define" -> defineWord(call)
             "network.wifi" -> wifi(call)
             "query.weather" -> weather(call)
             "network.bluetooth",
@@ -607,11 +612,59 @@ class IntentToolExecutor(
         return when (val result = Calculator.evaluate(expression)) {
             is Calculator.Result.Value ->
                 ToolOutcome.Done("query.calculate", "It's ${Calculator.speak(result.number)}")
+            is Calculator.Result.TextAnswer ->
+                ToolOutcome.Done("query.calculate", result.spoken)
             is Calculator.Result.DivideByZero ->
                 ToolOutcome.Failed("query.calculate", "That divides by zero, which has no answer")
             is Calculator.Result.Invalid ->
                 ToolOutcome.Failed("query.calculate", "I could not work that out")
         }
+    }
+
+    private fun dateMath(call: ToolCall): ToolOutcome {
+        val expression = call.text("expression")
+            ?: return ToolOutcome.Failed("query.datemath", "No date question was given")
+        return when (val result = com.assistant.common.DateMathCalculator.evaluate(expression, clock.now().toLocalDate())) {
+            is com.assistant.common.DateMathCalculator.Result.Answer ->
+                ToolOutcome.Done("query.datemath", result.spoken)
+            is com.assistant.common.DateMathCalculator.Result.Invalid ->
+                ToolOutcome.Failed("query.datemath", "I couldn't calculate that date")
+        }
+    }
+
+    private suspend fun defineWord(call: ToolCall): ToolOutcome {
+        val word = call.text("word")?.trim()
+            ?: return ToolOutcome.Failed("query.define", "No word was given")
+        val body = withContext(Dispatchers.IO) {
+            fetcher(QuickWebClient.dictionaryUrl(word))
+        } ?: return ToolOutcome.Failed("query.define", "Couldn't reach the dictionary service")
+        val def = QuickWebClient.parseDefinition(word, body)
+            ?: return ToolOutcome.Failed("query.define", "I couldn't find a definition for $word")
+        return ToolOutcome.Done("query.define", def)
+    }
+
+    private fun nearby(call: ToolCall): ToolOutcome {
+        val query = call.text("query")?.trim()
+            ?: return ToolOutcome.Failed("navigation.nearby", "No place type was given")
+        val uri = Uri.parse("geo:0,0?q=${Uri.encode(query)}")
+        val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return ToolOutcome.Delegate("navigation.nearby", intent, "Searching nearby for $query")
+    }
+
+    private fun searchYouTube(call: ToolCall): ToolOutcome {
+        val query = call.text("query")?.trim()
+            ?: return ToolOutcome.Failed("media.youtube", "No video query was given")
+        val uri = Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(query)}")
+        val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return ToolOutcome.Delegate("media.youtube", intent, "Searching YouTube for $query")
+    }
+
+    private fun openWebsite(call: ToolCall): ToolOutcome {
+        val raw = call.text("url")?.trim()
+            ?: return ToolOutcome.Failed("web.open", "No website was given")
+        val normalized = if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "https://$raw"
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(normalized)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return ToolOutcome.Delegate("web.open", intent, "Opening $raw")
     }
 
     private fun tellBattery(call: ToolCall): ToolOutcome {
@@ -637,7 +690,7 @@ class IntentToolExecutor(
             putExtra(android.app.SearchManager.QUERY, query)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        return ToolOutcome.Delegate("query.search", intent, "Searching for $query")
+        return ToolOutcome.Delegate("query.search", intent, "Searching Google for $query")
     }
 
     /**

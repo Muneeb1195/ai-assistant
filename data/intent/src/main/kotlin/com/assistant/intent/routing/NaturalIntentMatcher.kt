@@ -66,8 +66,13 @@ internal class NaturalIntentMatcher(private val clock: Clock = Clock.SYSTEM) {
         // 10. Messaging, Calls, Navigation, Web Search & App Launch
         matchMessage(normalized, words)?.let { return it }
         matchCall(normalized, words)?.let { return it }
+        matchYouTube(normalized)?.let { return it }
+        matchNearby(normalized)?.let { return it }
         matchNavigation(normalized, words)?.let { return it }
+        matchDefine(normalized)?.let { return it }
+        matchDateMath(normalized)?.let { return it }
         matchSearch(normalized, words)?.let { return it }
+        matchOpenWebsite(normalized)?.let { return it }
         matchOpenApp(normalized, words)?.let { return it }
 
         // 11. Embedded arithmetic ("what's 12 times 9 plus 4")
@@ -364,23 +369,71 @@ internal class NaturalIntentMatcher(private val clock: Clock = Clock.SYSTEM) {
     }
 
     private fun matchSearch(n: NormalizedText, words: Set<String>): ResolvedIntent? {
-        val m = Regex("""(?:search\s+(?:the\s+web\s+|online\s+)?for|google\s+(?:for\s+)?|look\s+up)\s+(.+)$""")
+        val m = Regex("""(?:search\s+(?:the\s+web\s+|google\s+|online\s+)?for|google\s+(?:for\s+)?|look\s+up|find\s+(.+?)\s+on\s+google)\s*(.*)$""")
+            .find(n.text) ?: return null
+        val g = m.groups[1]?.takeIf { it.value.isNotBlank() } ?: m.groups[2] ?: return null
+        val query = n.original(g.range.first, g.range.last + 1).trim()
+            .removeSuffix(" online").trim()
+        if (query.isBlank()) return null
+        return action("query.search", "natural/search", mapOf("query" to Arg.Text(query)))
+    }
+
+    private fun matchDefine(n: NormalizedText): ResolvedIntent? {
+        val m = Regex("""^(?:define|definition\s+of)\s+([a-z][a-z\-]{1,32})$|\bwhat\s+does\s+([a-z][a-z\-]{1,32})\s+mean$""")
+            .find(n.text) ?: return null
+        val g = m.groups[1] ?: m.groups[2] ?: return null
+        val word = n.original(g.range.first, g.range.last + 1).trim()
+        if (word.isBlank()) return null
+        return action("query.define", "natural/define", mapOf("word" to Arg.Text(word)))
+    }
+
+    private fun matchDateMath(n: NormalizedText): ResolvedIntent? {
+        val raw = n.original.trim()
+        return when (com.assistant.common.DateMathCalculator.evaluate(raw, clock.now().toLocalDate())) {
+            is com.assistant.common.DateMathCalculator.Result.Answer ->
+                action("query.datemath", "natural/date-math", mapOf("expression" to Arg.Text(raw)))
+            is com.assistant.common.DateMathCalculator.Result.Invalid -> null
+        }
+    }
+
+    private fun matchYouTube(n: NormalizedText): ResolvedIntent? {
+        val m = Regex("""(?:search\s+youtube\s+for|play\s+(.+?)\s+on\s+youtube|youtube\s+(?:for\s+)?(.+))$""")
+            .find(n.text) ?: return null
+        val g = m.groups[1] ?: m.groups[2] ?: return null
+        val query = n.original(g.range.first, g.range.last + 1).trim()
+        if (query.isBlank()) return null
+        return action("media.youtube", "natural/youtube", mapOf("query" to Arg.Text(query)))
+    }
+
+    private fun matchNearby(n: NormalizedText): ResolvedIntent? {
+        val m = Regex("""(?:find|show\s+me|any)\s+(.+?)\s+(?:near\s+me|nearby|around\s+here|close\s+by)$""")
             .find(n.text) ?: return null
         val g = m.groups[1] ?: return null
         val query = n.original(g.range.first, g.range.last + 1).trim()
         if (query.isBlank()) return null
-        return action("query.search", "natural/search", mapOf("query" to Arg.Text(query)))
+        return action("navigation.nearby", "natural/nearby", mapOf("query" to Arg.Text(query)))
+    }
+
+    private fun matchOpenWebsite(n: NormalizedText): ResolvedIntent? {
+        val m = Regex("""\b(?:open|go\s+to|visit)\s+([a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/\S*)?)$""")
+            .find(n.original.trim().lowercase()) ?: return null
+        val url = m.groupValues[1].trim()
+        if (url.isBlank()) return null
+        return action("web.open", "natural/web-open", mapOf("url" to Arg.Text(url)))
     }
 
     // ---- 11. Embedded math -------------------------------------------------
 
     private fun matchEmbeddedMath(n: NormalizedText): ResolvedIntent? {
         val raw = n.original.trim()
-        val m = Regex("""(?:what(?:'s| is)|how much is|calculate|compute|solve)\s+(.+?)[\?!.]*$""", RegexOption.IGNORE_CASE)
+        val m = Regex("""(?:what(?:'s|\s+is)|how\s+much\s+is|calculate|compute|solve)\s+(.+?)[\?!.]*$""", RegexOption.IGNORE_CASE)
             .find(raw) ?: return null
         val expr = m.groupValues[1].trim()
-        val hasMathCue = expr.any { it in "+-*/×÷%" } ||
-            Regex("""\b(?:plus|minus|times|multiplied|divided|percent)\b""", RegexOption.IGNORE_CASE).containsMatchIn(expr)
+        val hasMathCue = expr.any { it in "+-*/×÷%^√!=" } ||
+            Regex(
+                """\b(?:plus|minus|times|multiplied|divided|percent|sqrt|cbrt|square\s+root|cube\s+root|squared|cubed|power|sin|cos|tan|log|ln|factorial|mod|modulo|half\s+of|quarter\s+of|double|triple)\b""",
+                RegexOption.IGNORE_CASE,
+            ).containsMatchIn(expr)
         if (!hasMathCue) return null
         return when (Calculator.evaluate(expr)) {
             is Calculator.Result.Invalid -> null

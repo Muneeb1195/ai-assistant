@@ -32,6 +32,7 @@ import com.assistant.llm.model.ModelTransferEvent
 import com.assistant.model.RoutingTier
 import com.assistant.platform.AndroidClock
 import com.assistant.tools.IntentToolExecutor
+import com.assistant.tools.QuickWebClient
 import com.assistant.tools.ToolOutcome
 import com.assistant.voiceinteraction.AssistantRuntime
 import com.assistant.voiceinteraction.pipeline.CommandPipeline
@@ -118,6 +119,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         executor = executor,
         ai = { AssistantRuntime.ai },
         ensureAi = { AssistantRuntime.ensureAi() },
+        quickAnswer = { query ->
+            withContext(Dispatchers.IO) { QuickWebClient.instantAnswer(query) }
+        },
     )
 
     private var nextIntentId = 0L
@@ -739,10 +743,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             is CommandResult.Escalated -> Exchange(
                 id = id,
                 utterance = utterance,
-                reply = "No AI backend is active for open-ended questions. Tap the model pill above to enable On-Device GPU, Gemini Nano, or a custom API.",
+                reply = "No AI backend is active for open-ended questions. Tap the model pill above to enable On-Device GPU, Gemini Nano, or a custom API — or search Google below.",
                 trace = "escalated · ${result.reason}",
                 tier = null,
                 outcomeKind = OutcomeKind.Escalated,
+                suggestions = listOf("Google ${utterance.take(60)}"),
             )
             is CommandResult.Ignored -> Exchange(
                 id = id,

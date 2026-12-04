@@ -98,7 +98,12 @@ object UnitConverter {
     )
 
     fun convert(rawExpression: String): Result {
-        val cleaned = rawExpression.trim()
+        val cleaned = rawExpression
+            .trim()
+            .trimEnd('?', '!', '.', ' ')
+            .replace(Regex("[$£€]"), "")
+            .replace(Regex("""(\d),(\d{3})"""), "$1$2")
+            .replace(Regex("""(\d),(\d{3})"""), "$1$2")
         if (cleaned.isEmpty()) return Result.Invalid
 
         PERCENT_RE.matchEntire(cleaned)?.let { m ->

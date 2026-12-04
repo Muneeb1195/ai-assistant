@@ -879,6 +879,20 @@ class AssistantRules(private val clock: Clock = Clock.SYSTEM) {
 
     private fun appRules(): List<RoutingRule> = listOf(
         RoutingRule(
+            id = "web/open",
+            regex = Regex("""^(?:open|go\s+to|visit|browse(?:\s+to)?)\s+(.+)$"""),
+            toolId = ToolId("web.open"),
+            priority = 25,
+            extract = { n, m ->
+                val rawTarget = n.slice(m, 1).lowercase()
+                if (Regex("""^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/\S*)?$""").matches(rawTarget)) {
+                    filled("url" to Arg.Text(rawTarget))
+                } else {
+                    null
+                }
+            },
+        ),
+        RoutingRule(
             id = "app/open",
             regex = Regex("""^(?:open|launch|start|run)\s+(?:the\s+)?(.+)$"""),
             toolId = ToolId("app.open"),
@@ -981,7 +995,7 @@ class AssistantRules(private val clock: Clock = Clock.SYSTEM) {
         ),
         RoutingRule(
             id = "query/convert-what",
-            regex = Regex("""^(?:what(?:'s|s| is)?|how\s+much\s+is)\s+(.+)$"""),
+            regex = Regex("""^(?:what(?:'s|s|\s+s|\s+is)?|how\s+much\s+is)\s+(.+)$"""),
             toolId = ToolId("query.convert"),
             priority = 31,
             extract = { n, m -> conversionOrNothing(n, m) },
@@ -1006,8 +1020,8 @@ class AssistantRules(private val clock: Clock = Clock.SYSTEM) {
             priority = 7,
             extract = { n, _ ->
                 val raw = n.original.trim()
-                val hasOp = raw.any { it in "+-*/×÷" } ||
-                    Regex("""\b(?:plus|minus|times|multiplied|divided)\b""", RegexOption.IGNORE_CASE).containsMatchIn(raw)
+                val hasOp = raw.any { it in "+-*/×÷%^√!=" } ||
+                    MATH_WORD_RE.containsMatchIn(raw)
                 if (!hasOp) null
                 else when (Calculator.evaluate(raw)) {
                     is Calculator.Result.Invalid -> null
@@ -1041,10 +1055,58 @@ class AssistantRules(private val clock: Clock = Clock.SYSTEM) {
         ),
         RoutingRule(
             id = "query/calculate-what-is",
-            regex = Regex("""^(?:what(?:'s| is)?|how\s+much\s+is)\s+(.+)$"""),
+            regex = Regex("""^(?:what(?:'s|s|\s+s|\s+is)?|how\s+much\s+is)\s+(.+)$"""),
             toolId = ToolId("query.calculate"),
             priority = 32,
             extract = { n, m -> expressionOrNothing(n, m) },
+        ),
+        RoutingRule(
+            id = "query/define",
+            regex = Regex("""^(?:define|definition\s+of|meaning\s+of)\s+([a-z][a-z\-]{1,32})$"""),
+            toolId = ToolId("query.define"),
+            priority = 35,
+            extract = { n, m -> filled("word" to Arg.Text(n.slice(m, 1))) },
+        ),
+        RoutingRule(
+            id = "query/define-mean",
+            regex = Regex("""^what\s+does\s+([a-z][a-z\-]{1,32})\s+mean$"""),
+            toolId = ToolId("query.define"),
+            priority = 35,
+            extract = { n, m -> filled("word" to Arg.Text(n.slice(m, 1))) },
+        ),
+        RoutingRule(
+            id = "query/date-math",
+            regex = Regex("""^(.+)$"""),
+            toolId = ToolId("query.datemath"),
+            priority = 35,
+            extract = { n, _ ->
+                val raw = n.original.trim()
+                when (com.assistant.common.DateMathCalculator.evaluate(raw, clock.now().toLocalDate())) {
+                    is com.assistant.common.DateMathCalculator.Result.Answer ->
+                        filled("expression" to Arg.Text(raw), confidence = 0.92f)
+                    is com.assistant.common.DateMathCalculator.Result.Invalid -> null
+                }
+            },
+        ),
+        RoutingRule(
+            id = "media/youtube",
+            regex = Regex("""^(?:search\s+youtube\s+(?:for\s+)?|youtube\s+(?:search\s+)?|play\s+(.+?)\s+on\s+youtube$)(.*)$"""),
+            toolId = ToolId("media.youtube"),
+            priority = 65,
+            extract = { n, m ->
+                val q = n.slice(m, 1).ifBlank { n.slice(m, 2) }
+                if (q.isBlank()) null else filled("query" to Arg.Text(q))
+            },
+        ),
+        RoutingRule(
+            id = "navigation/nearby",
+            regex = Regex("""^(?:find|search\s+for|show(?:\s+me)?|where\s+(?:is|are)\s+(?:the\s+)?(?:nearest|closest))\s+(.+?)\s+(?:near\s+me|nearby|around\s+here|close\s+by)$|^(?:nearest|closest)\s+(.+)$"""),
+            toolId = ToolId("navigation.nearby"),
+            priority = 72,
+            extract = { n, m ->
+                val q = n.slice(m, 1).ifBlank { n.slice(m, 2) }
+                if (q.isBlank()) null else filled("query" to Arg.Text(q))
+            },
         ),
         RoutingRule(
             id = "query/search",
@@ -1126,4 +1188,11 @@ class AssistantRules(private val clock: Clock = Clock.SYSTEM) {
             extract = { _, _ -> noArgs(0.95f) },
         ),
     )
+
+    private companion object {
+        val MATH_WORD_RE = Regex(
+            """\b(?:plus|minus|times|multiplied|divided|percent|sqrt|cbrt|square\s+root|cube\s+root|squared|cubed|power|sin|cos|tan|log|ln|factorial|mod|modulo|half\s+of|quarter\s+of|double|triple)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+    }
 }

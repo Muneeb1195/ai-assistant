@@ -66,6 +66,7 @@ class CommandPipeline(
     private val executor: ToolExecutor,
     private val ai: () -> ChatHandler? = { null },
     private val ensureAi: (suspend () -> ChatHandler?)? = null,
+    private val quickAnswer: (suspend (String) -> String?)? = null,
 ) {
     @Volatile
     private var pending: PendingClarification? = null
@@ -205,15 +206,28 @@ class CommandPipeline(
                         )
                     }
                 } else {
-                    emit(
-                        PipelineEvent.Finished(
-                            CommandResult.Escalated(
-                                utterance = text,
-                                intent = intent,
-                                reason = intent.reason,
+                    val instant = quickAnswer?.invoke(text)
+                    if (instant != null) {
+                        emit(
+                            PipelineEvent.Finished(
+                                CommandResult.Chat(
+                                    utterance = text,
+                                    text = instant,
+                                    modelLabel = "Instant Web Answer",
+                                )
                             )
                         )
-                    )
+                    } else {
+                        emit(
+                            PipelineEvent.Finished(
+                                CommandResult.Escalated(
+                                    utterance = text,
+                                    intent = intent,
+                                    reason = intent.reason,
+                                )
+                            )
+                        )
+                    }
                 }
             }
 

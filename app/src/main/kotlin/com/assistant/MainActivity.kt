@@ -210,6 +210,16 @@ class MainActivity : ComponentActivity() {
         try {
             startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (e: ActivityNotFoundException) {
+            if (intent.action == Intent.ACTION_WEB_SEARCH) {
+                val query = intent.getStringExtra(android.app.SearchManager.QUERY)
+                if (!query.isNullOrBlank()) {
+                    val fallback = Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse("https://www.google.com/search?q=${Uri.encode(query)}"),
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching { startActivity(fallback) }
+                }
+            }
             Timber.tag(TAG).w("no handler for delegated intent", e)
         } catch (e: SecurityException) {
             Timber.tag(TAG).w("not permitted to start ${intent.action}", e)
