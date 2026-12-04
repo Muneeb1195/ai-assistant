@@ -1,73 +1,67 @@
 package com.assistant.llm
 
-/**
- * What the assistant needs from a language model.
- *
- * ## This interface exists because of plan risk "LiteRT-LM API churn"
- *
- * The library is at v0.18 and has already shipped two generations of API in
- * the same artifact — a blocking `Engine`/`Session` pair
- * (`runPrefill`/`runDecode`/`generateContentStream`) and a newer
- * `Engine`/`Conversation` pair (`sendMessage`/`ToolManager`/
- * `automaticToolCalling`). Both compile into one jar. There is no guarantee
- * the one we pick is the one that survives.
- *
- * So nothing in `:service:voiceinteraction` or `:app` imports LiteRT-LM.
- * They talk to this. When the library moves, one file changes.
- *
- * ## The contract is narrow on purpose
- *
- * [complete] returns the full text, not a token stream. Token streaming is a
- * *presentation* feature and the cascade does not need it: Tier 1 returns a
- * tool call, not prose that a user is waiting to read. Adding a streaming
- * method later costs nothing at this boundary.
- */
-interface LlmEngine {
+import com.assistant.intent.registry.ToolDefinition
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 
-    /** True once a model is loaded and [complete] can be called. */
-    val isReady: Boolean
-
-    /**
-     * Generates a completion for [prompt], with the given generation limits.
-     *
-     * @param maxOutputTokens hard cap on generated tokens. Tier 1 emits a
-     *   short tool call, so this is small; Tier 2 chat needs more.
-     */
-    suspend fun complete(prompt: String, maxOutputTokens: Int = 256): String
-
-    /**
-     * Runs a tool-calling turn: the model is given [tools] as its schema and
-     * asked to respond to [prompt]. Implementations are free to use the
-     * runtime's constrained decoding, but must return the model's raw output
-     * text so the caller can log exactly what came back.
-     */
-    suspend fun callTools(prompt: String, tools: List<com.assistant.intent.registry.ToolDefinition>): ToolResult
-
-    /** Frees native memory. Idempotent. */
-    fun close()
+/** Which execution backend is serving the active AI engine. */
+enum class EngineBackendKind(val displayName: String) {
+    GPU("GPU"),
+    CPU("CPU"),
+    AICORE_GEMINI_NANO("Gemini Nano"),
+    CLOUD_API("API"),
+    NONE("Offline"),
 }
 
 /**
- * Outcome of a tool-calling turn.
+ * Narrow runtime boundary between the assistant and any language model backend
+ * (LiteRT-LM GPU/CPU, ML Kit GenAI / AICore Gemini Nano, or BYO remote/local API).
  *
- * [arguments] is the model's raw argument JSON — deliberately *not* parsed
- * here. The tool layer owns parsing because it owns the validators; the
- * engine owns "what did the model say".
+ * Nothing outside `:service:llm` imports LiteRT-LM or ML Kit GenAI directly.
  */
-sealed interface ToolResult {
+interface LlmEngine {
+
+    /** True once the engine is initialized and ready to serve completions. */
+    val isReady: Boolean
+
+    /** Hardware or service backend backing this engine. */
+    val backendKind: EngineBackendKind get() = EngineBackendKind.NONE
+
+    /** Human-readable active model label for status pills and settings. */
+    val modelLabel: String get() = backendKind.displayName
+
     /**
-     * The model chose a tool and emitted arguments for it.
-     *
-     * [arguments] is the model's parsed argument map (values nullable, because a
-         * JSON null is a legal value and the library types it that way), kept as-is rather
-     * than re-serialised to a JSON string — [OpenApiToolBridge.toArgs] owns
-     * turning it into `Arg`s so the engine never sees tool internals.
+     * Streams incremental text deltas for [prompt].
+     * Default implementation wraps [complete] for non-streaming fakes.
      */
+    fun streamComplete(prompt: String, maxOutputTokens: Int = DEFAULT_MAX_OUTPUT_TOKENS): Flow<String> = flow {
+        val text = complete(prompt, maxOutputTokens)
+        if (text.isNotEmpty()) emit(text)
+    }
+
+    /** Generates a full completion for [prompt]. */
+    suspend fun complete(prompt: String, maxOutputTokens: Int = DEFAULT_MAX_OUTPUT_TOKENS): String
+
+    /** Optional tool-calling turn; defaults to plain prose answer. */
+    suspend fun callTools(prompt: String, tools: List<ToolDefinition>): ToolResult =
+        ToolResult.Answered(complete(prompt))
+
+    /** Clears active multi-turn conversation history. */
+    fun resetConversation() {}
+
+    /** Best-effort cancellation of an in-flight generation. */
+    fun cancelGeneration() {}
+
+    /** Frees native or network resources. Idempotent. */
+    fun close()
+
+    companion object {
+        const val DEFAULT_MAX_OUTPUT_TOKENS = 512
+    }
+}
+
+sealed interface ToolResult {
     data class Called(val toolId: String, val arguments: Map<String, Any?>) : ToolResult
-
-    /** The model answered in prose instead of calling a tool. */
     data class Answered(val text: String) : ToolResult
-
-    /** The model called a tool that was not in the supplied schema. */
     data class UnknownTool(val toolId: String, val arguments: Map<String, Any?>) : ToolResult
 }

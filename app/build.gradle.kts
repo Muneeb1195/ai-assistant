@@ -1,6 +1,7 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 android {
@@ -19,14 +20,13 @@ android {
 
     buildTypes {
         release {
-            // Shrinking was off for every build until 2026-10-16. Dex is ~69 MB
-            // (Compose + material3-expressive + kotlin-reflect + gson), so this
-            // is the single biggest APK win left. Debug stays unminified, so a
-            // release-only failure bisects to this block or proguard-rules.pro.
-            // ⛔ A release APK has never been device-tested: minify first, then
-            // run the full device gate on the release artifact before shipping.
             isMinifyEnabled = true
             isShrinkResources = true
+            // All minSdk 33+ physical Android devices are arm64-v8a; keep x86_64
+            // in debug for emulators while dropping the 27 MB x86_64 .so from release.
+            ndk {
+                abiFilters += "arm64-v8a"
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -72,7 +72,9 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation(libs.androidx.datastore.preferences)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.serialization.json)
     implementation(libs.timber)
 
     implementation(platform(libs.androidx.compose.bom))

@@ -8,17 +8,21 @@ import android.provider.ContactsContract
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.assistant.designsystem.components.ToolCardModel
 import com.assistant.intent.registry.Catalog
 import com.assistant.model.Arg
 import com.assistant.model.RoutingTier
+import com.assistant.tools.ToolOutcome
 import com.assistant.voiceinteraction.AssistantRuntime
 import com.assistant.voiceinteraction.pipeline.CommandPipeline
 import com.assistant.voiceinteraction.pipeline.CommandResult
+import com.assistant.voiceinteraction.pipeline.PipelineEvent
 import com.assistant.voiceinteraction.speech.NameMatcher
+import com.assistant.voiceinteraction.speech.SentenceChunker
 import com.assistant.voiceinteraction.speech.SpeechError
 import com.assistant.voiceinteraction.speech.SpeechInput
 import com.assistant.voiceinteraction.speech.SpeechOutput
-import com.assistant.tools.ToolOutcome
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,58 +30,28 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-/** What the assistant is doing right now. */
 enum class AssistantStatus { Idle, Listening, Thinking, Replying }
 
-/**
- * How many contact names the assistant keeps for speech biasing and matching.
- *
- * The list is pushed into the recogniser as an intent extra on every listen,
- * so an uncapped address book risks a binder `TransactionTooLarge` — and the
- * matcher scans it per hypothesis, so cost grows with size. 200 covers every
- * realistic address book; beyond that the recogniser could not use them well
- * anyway.
- */
 internal const val MAX_CONTACT_NAMES = 200
 
-/** Distinct, non-blank, capped — the only shape contact names leave this file in. */
 internal fun capContactNames(names: List<String>): List<String> =
     names.mapNotNull { it.trim().takeIf(String::isNotEmpty) }.distinct().take(MAX_CONTACT_NAMES)
 
-/**
- * One exchange on the session screen: what the user said, what the assistant
- * understood, and what it did about it.
- *
- * Tracking rule/confidence/tier on the *result* rather than only in a log is the
- * point — when the assistant does the wrong thing, the answer has to be one
- * glance away on the phone, not an `adb logcat` away.
- */
 data class Exchange(
+    val id: Long = 0L,
     val utterance: String,
     val reply: String,
     val trace: String,
     val tier: RoutingTier?,
     val outcomeKind: OutcomeKind,
+    val card: ToolCardModel? = null,
+    val suggestions: List<String> = emptyList(),
+    val modelLabel: String = "",
+    val isStreaming: Boolean = false,
 )
 
 enum class OutcomeKind { Handled, NeedsInput, Chat, Escalated, Ignored }
 
-/**
- * An intent the assistant built but cannot fire itself, waiting for an Activity
- * to start it.
- *
- * A ViewModel must not call `startActivity`: it survives configuration changes
- * and outlives the Activity, so an intent fired from one would either throw or,
- * worse, launch a Clock app out of a torn-down session. The ViewModel therefore
- * *publishes* the intent and the Activity collects it and launches.
- *
- * This is not an optimisation — it is the whole reason `ToolOutcome.Delegate`
- * exists. Before this, the pipeline returned the intent inside its result and
- * **both** consumers dropped it on the floor, so every delegated tool (alarms,
- * timers, calls, SMS, navigation) silently did nothing while the assistant said
- * it was doing it. The fix is a one-shot event, hence [id]: recomposition must
- * not relaunch the Clock app every time the list re-renders.
- */
 data class PendingIntentLaunch(
     val intent: Intent,
     val id: Long,
@@ -86,62 +60,43 @@ data class PendingIntentLaunch(
 data class AssistantUiState(
     val status: AssistantStatus = AssistantStatus.Idle,
     val partial: String = "",
+    val voiceLevel: Float = 0f,
+    val loadingNotice: String? = null,
     val exchanges: List<Exchange> = emptyList(),
     val listening: Boolean = false,
     val asrAvailable: Boolean = true,
     val ttsReady: Boolean = false,
     val pendingPrompt: String? = null,
     val heard: String = "",
-    /** Set when a [ToolOutcome.Delegate] came back; cleared by [consumePendingIntent]. */
+    val activeEngineLabel: String = "Fast Offline",
+    val showDeveloperTraces: Boolean = false,
     val pendingIntent: PendingIntentLaunch? = null,
 ) {
     val lastReply: String? get() = exchanges.lastOrNull()?.reply
 }
 
 /**
- * Owns the whole command loop: microphone in, pipeline across, speech out.
- *
- * A ViewModel because rotation must not cost a session, and because
- * [SpeechRecognizer] holds a real system resource that has to outlive one
- * configuration change and be destroyed exactly once.
+ * Owns the overlay command loop: microphone in (with live RMS), streaming 2-tier pipeline,
+ * rich action cards, and sentence-by-sentence TTS out.
  */
 class AssistantSessionViewModel(application: Application) : AndroidViewModel(application) {
 
-    /**
-     * The same cascade the typed playground drives, so a spoken command gets
-     * Tier 1 too.
-     *
-     * Passing [AssistantRuntime.tier1] is not optional and it is easy to drop:
-     * [CommandPipeline]'s third parameter defaults to `null`, so leaving it out
-     * compiles clean and silently degrades every spoken escalation to
-     * `Escalated`. That is exactly the bug this line used to have — the gesture
-     * path was verified by voice only after the typed path had been, and the
-     * spoken cascade logged "Tier 1 not installed" for a turn the typed path
-     * answered with a tool call.
-     */
     private val pipeline = CommandPipeline(
-        AssistantRuntime.resolver,
-        AssistantRuntime.executor,
-        // Live reads, not snapshots: the app offloads both models in the
-        // background and reloads them on return, so captured handlers would go
-        // stale (closed engine) after one background cycle. Null until a chat
-        // bundle is staged, in which case the pipeline keeps returning
-        // Escalated exactly as it did before Tier 2 existed.
-        { AssistantRuntime.tier1 },
-        { AssistantRuntime.tier2 },
+        resolver = AssistantRuntime.resolver,
+        executor = AssistantRuntime.executor,
+        ai = { AssistantRuntime.ai },
+        ensureAi = { AssistantRuntime.ensureAi() },
     )
 
     private val _state = MutableStateFlow(AssistantUiState())
-
-    /**
-     * Monotonic id for [PendingIntentLaunch]. Exists so the Activity can skip a
-     * relaunch of the same intent after recomposition, without holding a
-     * reference to the last-fired id across process death.
-     */
-    private var nextIntentId = 0L
     val state: StateFlow<AssistantUiState> = _state.asStateFlow()
 
-    private var speakJob: Job? = null
+    private var nextIntentId = 0L
+    private var nextExchangeId = 1L
+    private var activeTurnJob: Job? = null
+
+    @Volatile
+    private var autoSpeakReplies: Boolean = true
 
     private val speechOutput = SpeechOutput(
         context = application,
@@ -150,14 +105,6 @@ class AssistantSessionViewModel(application: Application) : AndroidViewModel(app
         },
     )
 
-    /**
-     * Display names from the address book, cached. Feeds both the recogniser's
-     * biasing strings (spelling fixed at the source) and [NameMatcher] (a
-     * lower-ranked hypothesis that names someone beats a top one that names
-     * nobody). Empty until [refreshContacts] has run with the permission
-     * granted — and every consumer treats empty as "no contacts", never as an
-     * error, so the assistant works unchanged without the permission.
-     */
     @Volatile
     private var contactNames: List<String> = emptyList()
 
@@ -174,26 +121,47 @@ class AssistantSessionViewModel(application: Application) : AndroidViewModel(app
         biasingStrings = { contactNames },
         onError = ::onSpeechError,
         onListeningChanged = { listening ->
-            _state.value = _state.value.copy(listening = listening)
+            _state.value = _state.value.copy(
+                listening = listening,
+                status = if (listening) AssistantStatus.Listening
+                else if (_state.value.status == AssistantStatus.Listening) AssistantStatus.Idle
+                else _state.value.status,
+            )
+        },
+        onVoiceLevel = { level ->
+            _state.value = _state.value.copy(voiceLevel = level)
         },
     )
 
     init {
         _state.value = _state.value.copy(asrAvailable = speechInput.isAvailable)
         refreshContacts()
+        observeSettingsAndEngine()
     }
 
-    /** True when READ_CONTACTS is already granted. */
+    private fun observeSettingsAndEngine() {
+        viewModelScope.launch {
+            AssistantRuntime.engineStatus.collect { status ->
+                _state.value = _state.value.copy(activeEngineLabel = status.modelLabel)
+            }
+        }
+        AssistantRuntime.settingsStore?.let { store ->
+            viewModelScope.launch {
+                store.settings.collect { cfg ->
+                    autoSpeakReplies = cfg.autoSpeakReplies
+                    speechOutput.setSpeechRate(cfg.speechRate)
+                    _state.value = _state.value.copy(showDeveloperTraces = cfg.showDeveloperTraces)
+                }
+            }
+        }
+    }
+
     fun hasContactsPermission(): Boolean =
         ContextCompat.checkSelfPermission(
             getApplication<Application>(),
             Manifest.permission.READ_CONTACTS,
         ) == PackageManager.PERMISSION_GRANTED
 
-    /**
-     * Re-reads the address book on a background thread. Call after the user
-     * grants READ_CONTACTS; safe to call without the permission (a no-op).
-     */
     fun refreshContacts() {
         if (!hasContactsPermission()) return
         viewModelScope.launch(Dispatchers.IO) {
@@ -220,23 +188,20 @@ class AssistantSessionViewModel(application: Application) : AndroidViewModel(app
             }
             capContactNames(names)
         } catch (e: SecurityException) {
-            // Permission revoked between the check and the query: behave as if
-            // there are no contacts rather than crashing the session.
             emptyList()
         }
     }
 
-    /** True when RECORD_AUDIO is already granted. */
-    fun hasMicPermission(): Boolean =
-        speechInput.hasMicPermission()
+    fun hasMicPermission(): Boolean = speechInput.hasMicPermission()
 
-    /** Start listening because the user did something deliberate. */
     fun listen() {
+        cancelGeneration()
         speechOutput.stop()
         _state.value = _state.value.copy(
             status = AssistantStatus.Listening,
             partial = "",
             pendingPrompt = null,
+            loadingNotice = null,
         )
         if (!speechInput.isAvailable) {
             _state.value = _state.value.copy(asrAvailable = false)
@@ -248,13 +213,32 @@ class AssistantSessionViewModel(application: Application) : AndroidViewModel(app
 
     fun stopListening() = speechInput.stop()
 
-    /** Typed input takes the same path as spoken input, on purpose. */
     fun submit(text: String) {
         if (text.isBlank()) return
         handleUtterance(text)
     }
 
+    fun speak(text: String) {
+        speechOutput.speak(text)
+    }
+
+    fun cancelGeneration() {
+        activeTurnJob?.cancel()
+        activeTurnJob = null
+        pipeline.cancelGeneration()
+        speechOutput.stop()
+        val updated = _state.value.exchanges.map { ex ->
+            if (ex.isStreaming) ex.copy(isStreaming = false) else ex
+        }
+        _state.value = _state.value.copy(
+            status = AssistantStatus.Idle,
+            loadingNotice = null,
+            exchanges = updated,
+        )
+    }
+
     fun dismiss() {
+        cancelGeneration()
         speechOutput.stop()
     }
 
@@ -262,32 +246,99 @@ class AssistantSessionViewModel(application: Application) : AndroidViewModel(app
         val spoken = utterance.trim()
         if (spoken.isEmpty()) return
 
+        activeTurnJob?.cancel()
         speechOutput.stop()
         speechInput.stop()
+
+        val exchangeId = nextExchangeId++
+        val placeholder = Exchange(
+            id = exchangeId,
+            utterance = spoken,
+            reply = "",
+            trace = "",
+            tier = null,
+            outcomeKind = OutcomeKind.Chat,
+            isStreaming = true,
+        )
+
         _state.value = _state.value.copy(
             status = AssistantStatus.Thinking,
             partial = "",
+            voiceLevel = 0f,
+            loadingNotice = null,
             heard = spoken,
+            pendingIntent = null,
+            exchanges = _state.value.exchanges + placeholder,
         )
 
-        viewModelScope.launch {
-            val result = pipeline.handle(spoken)
-            val outcome = exchangeFor(spoken, result)
+        activeTurnJob = viewModelScope.launch {
+            val chunker = SentenceChunker()
+            var streamedAnySpeech = false
+            try {
+                pipeline.handleStream(spoken).collect { event ->
+                    when (event) {
+                        is PipelineEvent.AiLoading -> {
+                            _state.value = _state.value.copy(loadingNotice = event.message)
+                        }
 
-            _state.value = _state.value.copy(
-                status = if (outcome.reply.isNotBlank()) AssistantStatus.Replying else AssistantStatus.Idle,
-                exchanges = _state.value.exchanges + outcome,
-                pendingPrompt = (result as? CommandResult.NeedsInput)?.prompt,
-            )
+                        is PipelineEvent.ChatDelta -> {
+                            replaceExchange(exchangeId) { ex ->
+                                ex.copy(
+                                    reply = event.accumulated,
+                                    outcomeKind = OutcomeKind.Chat,
+                                    tier = RoutingTier.CHAT_MODEL,
+                                    isStreaming = true,
+                                )
+                            }
+                            _state.value = _state.value.copy(
+                                status = AssistantStatus.Replying,
+                                loadingNotice = null,
+                            )
+                            if (autoSpeakReplies) {
+                                chunker.push(event.chunk).forEach { sentence ->
+                                    speechOutput.speakAppend(sentence)
+                                    streamedAnySpeech = true
+                                }
+                            }
+                        }
 
-            if (outcome.reply.isNotBlank()) {
-                speechOutput.speak(outcome.reply)
+                        is PipelineEvent.Finished -> {
+                            val finalExchange = exchangeFor(exchangeId, spoken, event.result)
+                            replaceExchange(exchangeId) { finalExchange }
+                            _state.value = _state.value.copy(
+                                status = AssistantStatus.Idle,
+                                loadingNotice = null,
+                                pendingPrompt = (event.result as? CommandResult.NeedsInput)?.prompt,
+                            )
+                            if (autoSpeakReplies) {
+                                if (streamedAnySpeech) {
+                                    chunker.flush()?.let { speechOutput.speakAppend(it) }
+                                } else if (finalExchange.reply.isNotBlank()) {
+                                    speechOutput.speak(finalExchange.reply)
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                replaceExchange(exchangeId) { it.copy(isStreaming = false) }
+                throw e
             }
         }
     }
 
+    private fun replaceExchange(id: Long, transform: (Exchange) -> Exchange) {
+        val current = _state.value.exchanges
+        val idx = current.indexOfLast { it.id == id }
+        if (idx < 0) return
+        val copy = current.toMutableList()
+        copy[idx] = transform(copy[idx])
+        _state.value = _state.value.copy(exchanges = copy)
+    }
+
     private fun onSpeechError(error: SpeechError) {
         val exchange = Exchange(
+            id = nextExchangeId++,
             utterance = "",
             reply = error.message,
             trace = "speech/${error.name.lowercase()}",
@@ -297,36 +348,18 @@ class AssistantSessionViewModel(application: Application) : AndroidViewModel(app
         _state.value = _state.value.copy(
             status = AssistantStatus.Idle,
             listening = false,
+            voiceLevel = 0f,
             exchanges = _state.value.exchanges + exchange,
         )
     }
 
-    /**
-     * Human-readable label of the app that would handle [intent], or null.
-     *
-     * Goes through `queryIntentActivities` + `loadLabel` rather than
-     * `resolveActivity`, which only yields a `ComponentName` and so cannot be
-     * named for the user. Used in the trace so a delegate that silently went
-     * nowhere shows *where* it was supposed to go.
-     */
     private fun handlerLabel(intent: Intent): String? {
         val pm = getApplication<Application>().packageManager
         val resolve = pm.queryIntentActivities(intent, 0).firstOrNull() ?: return null
         return resolve.loadLabel(pm).toString()
     }
 
-    /**
-     * Turns a pipeline result into a spoken exchange, **and** parks any
-     * [ToolOutcome.Delegate] intent on [AssistantUiState.pendingIntent] for an
-     * Activity to launch.
-     *
-     * This is the method that was silently dropping delegated tools. The intent
-     * now survives to the UI instead of dying here, which is what makes "set an
-     * alarm for 7" actually set an alarm.
-     */
-    private fun exchangeFor(utterance: String, result: CommandResult): Exchange {
-        // A stale intent must not survive into a new turn, or a tool that fails
-        // to delegate would still launch the previous tool's screen.
+    private fun exchangeFor(id: Long, utterance: String, result: CommandResult): Exchange {
         _state.value = _state.value.copy(pendingIntent = null)
 
         return when (result) {
@@ -341,6 +374,7 @@ class AssistantSessionViewModel(application: Application) : AndroidViewModel(app
                 }
                 val tool = Catalog.byId[result.intent.call.toolId]
                 Exchange(
+                    id = id,
                     utterance = utterance,
                     reply = result.spoken,
                     trace = buildString {
@@ -348,17 +382,11 @@ class AssistantSessionViewModel(application: Application) : AndroidViewModel(app
                         append(" · rule ")
                         append(result.intent.ruleId)
                         append(" · ")
-                        append(
-                            "%.0f%%".format(result.intent.confidence * 100f),
-                        )
+                        append("%.0f%%".format(result.intent.confidence * 100f))
                         result.intent.call.args.forEach { (key, value) ->
                             append(" · $key=")
                             append(value.logLine())
                         }
-                        // Distinguishes "the tool ran" from "the tool handed back
-                        // an intent for another app", which look identical in the
-                        // trace otherwise — and were indistinguishable in practice,
-                        // which is how this went unnoticed.
                         if (result.outcome is ToolOutcome.Delegate) {
                             append(" · delegated to ")
                             append(handlerLabel(result.outcome.intent) ?: "no handler")
@@ -366,39 +394,50 @@ class AssistantSessionViewModel(application: Application) : AndroidViewModel(app
                     },
                     tier = result.intent.tier,
                     outcomeKind = OutcomeKind.Handled,
+                    card = ToolCardMapper.map(result.intent.call, result.outcome, result.spoken),
                 )
-        }
+            }
 
             is CommandResult.NeedsInput -> Exchange(
+                id = id,
                 utterance = utterance,
                 reply = result.prompt,
-                trace = "asked for ${result.missing.joinToString(", ")}",
-                tier = null,
+                trace = "clarify · ${result.missing.joinToString(", ")}",
+                tier = RoutingTier.DETERMINISTIC,
                 outcomeKind = OutcomeKind.NeedsInput,
+                suggestions = result.suggestions,
             )
 
             is CommandResult.Chat -> Exchange(
+                id = id,
                 utterance = utterance,
-                // The model's own words. An empty reply would speak as silence,
-                // so fall back to the same sentence Escalated uses — the handler
-                // already declines on a blank answer, this is belt and braces.
-                reply = result.text.ifBlank { "I don't know how to do that yet" },
-                // No rule fired and no tool ran, so the trace says so rather than
-                // inheriting Tier 0's rule id.
-                trace = "tier 2 · chat · ${result.text.length} chars",
+                reply = result.text.ifBlank { "I didn't get a response from the AI model." },
+                trace = "ai · ${result.modelLabel.ifBlank { "chat" }} · ${result.text.length} chars",
                 tier = RoutingTier.CHAT_MODEL,
                 outcomeKind = OutcomeKind.Chat,
+                modelLabel = result.modelLabel,
+            )
+
+            is CommandResult.Cancelled -> Exchange(
+                id = id,
+                utterance = utterance,
+                reply = "Cancelled.",
+                trace = "cancelled",
+                tier = RoutingTier.DETERMINISTIC,
+                outcomeKind = OutcomeKind.Ignored,
             )
 
             is CommandResult.Escalated -> Exchange(
+                id = id,
                 utterance = utterance,
-                reply = "I don't know how to do that yet",
+                reply = "No AI model is configured for open-ended questions yet. Open Models in the app to enable GPU, Gemini Nano, or a custom API.",
                 trace = "escalated · ${result.reason}",
                 tier = null,
                 outcomeKind = OutcomeKind.Escalated,
             )
 
             is CommandResult.Ignored -> Exchange(
+                id = id,
                 utterance = utterance,
                 reply = "",
                 trace = "ignored",
@@ -408,25 +447,10 @@ class AssistantSessionViewModel(application: Application) : AndroidViewModel(app
         }
     }
 
-    /**
-     * Clears [AssistantUiState.pendingIntent] once the Activity has launched it.
-     *
-     * Must be called *after* `startActivity`, not before, or a failed launch
-     * would lose the intent and the tool would silently do nothing again — the
-     * exact bug this state exists to fix.
-     */
     fun consumePendingIntent() {
         _state.value = _state.value.copy(pendingIntent = null)
     }
 
-    /**
-     * Replaces the last exchange's spoken reply after a delegate failed to launch.
-     *
-     * The assistant already said "Setting an alarm for 7am" *before* the launch
-     * was attempted, because speaking and launching are separate steps. If the
-     * launch then fails, that claim is false and has to be retracted in the same
-     * place the user reads it — otherwise the UI shows a success it did not have.
-     */
     fun reportLaunchFailure(what: String) {
         val last = _state.value.exchanges.lastOrNull() ?: return
         _state.value = _state.value.copy(
@@ -434,6 +458,7 @@ class AssistantSessionViewModel(application: Application) : AndroidViewModel(app
                 reply = "I couldn't open $what",
                 trace = last.trace + " · no app handled it",
                 outcomeKind = OutcomeKind.Escalated,
+                card = null,
             ),
         )
     }
@@ -448,9 +473,9 @@ class AssistantSessionViewModel(application: Application) : AndroidViewModel(app
     }
 
     override fun onCleared() {
+        activeTurnJob?.cancel()
         speechInput.release()
         speechOutput.release()
         super.onCleared()
     }
 }
-

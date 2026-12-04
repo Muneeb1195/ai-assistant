@@ -105,6 +105,8 @@ class SpeechInput(
     private val onError: (SpeechError) -> Unit,
     /** Lifecycle transitions, for the UI's listening indicator. */
     private val onListeningChanged: (Boolean) -> Unit = {},
+    /** Live normalised microphone loudness (0f..1f) from `onRmsChanged`. */
+    private val onVoiceLevel: (Float) -> Unit = {},
     /**
      * Language the recogniser is asked to use. Defaults to the device's own
      * locale — see [defaultRecognizerLocale] for why that is not `Locale.US`.
@@ -225,6 +227,7 @@ class SpeechInput(
     fun stop() {
         retryPending = false
         recognizer?.stopListening()
+        onVoiceLevel(0f)
         onListeningChanged(false)
     }
 
@@ -232,6 +235,7 @@ class SpeechInput(
     fun release() {
         retryPending = false
         releaseRecognizer()
+        onVoiceLevel(0f)
         onListeningChanged(false)
     }
 
@@ -253,17 +257,22 @@ class SpeechInput(
 
         override fun onBeginningOfSpeech() = onListeningChanged(true)
 
-        override fun onRmsChanged(rmsdB: Float) = Unit
+        override fun onRmsChanged(rmsdB: Float) {
+            val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+            onVoiceLevel(normalized)
+        }
 
         override fun onBufferReceived(buffer: ByteArray?) = Unit
 
         override fun onEndOfSpeech() {
             Timber.tag(TAG).d("end of speech")
+            onVoiceLevel(0f)
             onListeningChanged(false)
         }
 
         override fun onError(error: Int) {
             Timber.tag(TAG).w("error %d", error)
+            onVoiceLevel(0f)
             onListeningChanged(false)
             // A failed recognizer can't be restarted reliably; destroy it so the
             // next start() builds a fresh one.

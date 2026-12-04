@@ -103,8 +103,8 @@ class ToolSchemaTest {
         // reason subsetting is a requirement and not an optimisation. The
         // runtime path only ever sends a ≤6-tool slice, so catalog growth
         // moves this pin and nothing else.
-        assertThat(tokens).isGreaterThan(1300)
-        assertThat(tokens).isLessThan(1750)
+        assertThat(tokens).isGreaterThan(1500)
+        assertThat(tokens).isLessThan(2600)
     }
 
     @Test

@@ -1,31 +1,30 @@
-# Release shrinking rules. Debug builds are unminified; these apply to release only.
-#
-# LiteRT-LM is consumed as a RAW jar via files() (see :service:llm), so none
-# of its consumer ProGuard rules ship with it. Everything below compensates
-# for that, plus the two runtime deps repeated alongside it (gson,
-# kotlin-reflect). If a release APK ever fails on-device while debug works,
-# this file is the first suspect — disable minify to bisect.
+# Release shrinking rules for universal LiteRT-LM 0.19.1, ML Kit GenAI (AICore),
+# kotlinx.serialization, and Android manifest receivers.
 
-# The whole runtime stays: the JNI boundary into liblitertlm_jni is not
-# enumerated anywhere we can audit, and a stripped native entry reads as a
-# model-load failure rather than a shrink failure.
+# LiteRT-LM JNI boundary into liblitertlm_jni.so
 -keep class com.google.ai.edge.litertlm.** { *; }
 -keepclasseswithmembernames class * {
     native <methods>;
 }
 
-# kotlin-reflect (a litertlm compile-scope dep) reads Kotlin metadata at
-# runtime; without the metadata it silently answers nothing.
+# ML Kit GenAI Prompt API (AICore / Gemini Nano)
+-keep class com.google.mlkit.genai.** { *; }
+
+# kotlin-reflect & gson used internally by LiteRT-LM
 -keep class kotlin.Metadata { *; }
 -keep class kotlin.reflect.** { *; }
-
-# gson ships only for litertlm's internal use (nothing in main source calls
-# it directly), so keep it whole rather than auditing its internals.
 -keep class com.google.gson.** { *; }
 
-# The device-admin receiver must survive by name: enrolment addresses it via
-# `dpm set-device-owner com.assistant/.AssistantDeviceAdminReceiver`, and a
-# renamed class breaks enrolment with no compile-time signal.
+# Manifest-referenced receivers must survive by exact name
 -keep class com.assistant.AssistantDeviceAdminReceiver { *; }
+-keep class com.assistant.tools.ReminderReceiver { *; }
 
--keepattributes Signature, InnerClasses, EnclosingMethod
+# kotlinx.serialization generated companions & serializers
+-keepattributes *Annotation*, InnerClasses, Signature, EnclosingMethod
+-keep,includedescriptorclasses class com.assistant.**$$serializer { *; }
+-keepclassmembers class com.assistant.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.assistant.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}

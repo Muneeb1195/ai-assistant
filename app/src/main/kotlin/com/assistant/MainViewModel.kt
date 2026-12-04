@@ -3,263 +3,627 @@ package com.assistant
 import android.app.Application
 import android.app.role.RoleManager
 import android.content.Intent
-import android.os.Environment
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.assistant.data.ConversationHistoryStore
+import com.assistant.data.SavedConversation
+import com.assistant.data.SavedExchange
 import com.assistant.intent.IntentResolver
 import com.assistant.intent.registry.Catalog
 import com.assistant.intent.routing.AssistantRules
+import com.assistant.llm.AiCoreDownloadEvent
+import com.assistant.llm.AiCoreStatus
+import com.assistant.llm.LlmEngines
+import com.assistant.llm.LocalAcceleratorPreference
+import com.assistant.llm.RemoteApiPreset
+import com.assistant.llm.benchmark.BenchmarkRunner
+import com.assistant.llm.config.AiProvider
+import com.assistant.llm.config.AiSettingsStore
+import com.assistant.llm.config.AssistantSettings
+import com.assistant.llm.model.InstalledModel
+import com.assistant.llm.model.ModelArtifact
+import com.assistant.llm.model.ModelManager
+import com.assistant.llm.model.ModelTransferEvent
+import com.assistant.model.RoutingTier
 import com.assistant.platform.AndroidClock
 import com.assistant.tools.IntentToolExecutor
 import com.assistant.tools.ToolOutcome
 import com.assistant.voiceinteraction.AssistantRuntime
 import com.assistant.voiceinteraction.pipeline.CommandPipeline
 import com.assistant.voiceinteraction.pipeline.CommandResult
-import com.assistant.llm.benchmark.BenchmarkRunner
+import com.assistant.voiceinteraction.pipeline.PipelineEvent
+import com.assistant.voiceinteraction.speech.SentenceChunker
+import com.assistant.voiceinteraction.speech.SpeechError
+import com.assistant.voiceinteraction.speech.SpeechInput
+import com.assistant.voiceinteraction.speech.SpeechOutput
+import com.assistant.voiceinteraction.ui.AssistantStatus
+import com.assistant.voiceinteraction.ui.Exchange
+import com.assistant.voiceinteraction.ui.OutcomeKind
+import com.assistant.voiceinteraction.ui.ToolCardMapper
 import java.io.File
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * One-shot event: a delegated tool's intent plus an id the Activity uses to avoid
- * relaunching the same one on recomposition.
- */
+enum class AppDestination { HOME, MODELS, SETTINGS }
+
 data class PendingIntentLaunch(
     val intent: Intent,
     val id: Long,
 )
 
-data class MainUiState(
-    val roleGranted: Boolean = false,
-    val roleAvailable: Boolean = true,
-    val resolverInstalled: Boolean = false,
-    /** Tools the router can dispatch — [com.assistant.intent.registry.Catalog.size]. */
-    val toolCount: Int = 0,
-    /** Tier-0 grammar rules carrying those tools — a separate number, not the tool count. */
-    val ruleCount: Int = 0,
-    /**
-     * Intent for another app, waiting for [MainActivity] to start it.
-     *
-     * Delegated tools have no API the assistant can call, so [ToolOutcome.Delegate]
-     * hands back an intent. A ViewModel must not launch one — it outlives the
-     * Activity — so it publishes it and the Activity fires it.
-     */
-    val pendingIntent: PendingIntentLaunch? = null,
-    /** Last typed command and how Tier 0 answered it. */
-    val lastTrace: String = "",
-    val lastReply: String = "",
-    /**
-     * Display name of the Tier 1 model loaded by [AssistantRuntime], or null.
-     *
-     * Distinct from [benchResult]: this is the engine that answers commands,
-     * while [benchResult] is a measurement nobody asked a question. The two
-     * used to be conflated, which made the screen claim "none loaded" while
-     * Tier 1 was live and answering.
-     */
-    val tier1Model: String? = null,
-    /** Phase 3 backend measurement, in progress or complete. */
-    val benchBusy: Boolean = false,
-    val benchResult: String = "",
+data class TransferProgressUi(
+    val label: String,
+    val fraction: Float,
+    val bytesDoneMiB: Long,
+    val totalBytesMiB: Long,
 )
 
-/**
- * State for the launcher screen.
- *
- * Keeps a *private* resolver and executor rather than reading them from
- * [com.assistant.voiceinteraction.AssistantRuntime] on purpose: this screen
- * exists to demonstrate the brain works, and the brain must not depend on
- * `Application.onCreate` having run.
- */
+data class MainUiState(
+    val destination: AppDestination = AppDestination.HOME,
+    val roleGranted: Boolean = false,
+    val roleAvailable: Boolean = true,
+    val toolCount: Int = 0,
+    val ruleCount: Int = 0,
+    val status: AssistantStatus = AssistantStatus.Idle,
+    val listening: Boolean = false,
+    val partial: String = "",
+    val voiceLevel: Float = 0f,
+    val loadingNotice: String? = null,
+    val activeConversationId: String = UUID.randomUUID().toString(),
+    val exchanges: List<Exchange> = emptyList(),
+    val history: List<SavedConversation> = emptyList(),
+    val settings: AssistantSettings = AssistantSettings(),
+    val activeEngineLabel: String = "Fast Offline",
+    val installedModels: List<InstalledModel> = emptyList(),
+    val transfer: TransferProgressUi? = null,
+    val statusBanner: String? = null,
+    val aiCoreStatus: AiCoreStatus? = null,
+    val aiCoreDownloadMessage: String? = null,
+    val benchBusy: Boolean = false,
+    val benchResult: String = "",
+    val pendingIntent: PendingIntentLaunch? = null,
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val resolver: IntentResolver = IntentResolver(clock = AndroidClock)
+    private val executor = IntentToolExecutor(application, AndroidClock)
+    private val settingsStore = AssistantRuntime.settingsStore ?: AiSettingsStore(application)
+    private val modelManager = ModelManager(application)
+    private val historyStore = ConversationHistoryStore(application)
 
     private val pipeline = CommandPipeline(
         resolver = resolver,
-        executor = IntentToolExecutor(application, AndroidClock),
-        // Live reads: the app offloads both models in the background, so
-        // captured handlers would go stale after one background cycle.
-        // Null until a chat bundle is staged, in which case the pipeline keeps
-        // returning Escalated exactly as it did before Tier 2 existed.
-        tier1 = { AssistantRuntime.tier1 },
-        tier2 = { AssistantRuntime.tier2 },
+        executor = executor,
+        ai = { AssistantRuntime.ai },
+        ensureAi = { AssistantRuntime.ensureAi() },
     )
 
-    /** Monotonic id for [PendingIntentLaunch]; see the voice ViewModel for why. */
     private var nextIntentId = 0L
+    private var nextExchangeId = 1L
+    private var activeTurnJob: Job? = null
+    private var transferJob: Job? = null
+
+    private val speechOutput = SpeechOutput(context = application)
+
+    private val speechInput = SpeechInput(
+        context = application,
+        onPartial = { p -> _state.value = _state.value.copy(partial = p) },
+        onFinal = ::submit,
+        onError = ::onSpeechError,
+        onListeningChanged = { listening ->
+            _state.value = _state.value.copy(
+                listening = listening,
+                status = if (listening) AssistantStatus.Listening
+                else if (_state.value.status == AssistantStatus.Listening) AssistantStatus.Idle
+                else _state.value.status,
+            )
+        },
+        onVoiceLevel = { level -> _state.value = _state.value.copy(voiceLevel = level) },
+    )
 
     private val _state = MutableStateFlow(
         MainUiState(
             toolCount = Catalog.size,
             ruleCount = AssistantRules(AndroidClock).all().size,
-            tier1Model = AssistantRuntime.tier1ModelPath?.let {
-                java.io.File(it).name
-            },
         )
     )
     val state: StateFlow<MainUiState> = _state.asStateFlow()
 
+    init {
+        viewModelScope.launch {
+            settingsStore.settings.collect { cfg ->
+                speechOutput.setSpeechRate(cfg.speechRate)
+                _state.value = _state.value.copy(settings = cfg)
+            }
+        }
+        viewModelScope.launch {
+            AssistantRuntime.engineStatus.collect { status ->
+                _state.value = _state.value.copy(activeEngineLabel = status.modelLabel)
+            }
+        }
+        refreshHistory()
+        refreshInstalledModels()
+    }
+
+    fun navigate(destination: AppDestination) {
+        _state.value = _state.value.copy(destination = destination, statusBanner = null)
+        if (destination == AppDestination.MODELS) {
+            refreshInstalledModels()
+            refreshAiCoreStatus()
+        }
+    }
+
     fun refreshRole() {
-        val roleManager = getApplication<Application>()
-            .getSystemService(RoleManager::class.java)
+        val roleManager = getApplication<Application>().getSystemService(RoleManager::class.java)
         _state.value = _state.value.copy(
             roleGranted = roleManager?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true,
             roleAvailable = roleManager?.isRoleAvailable(RoleManager.ROLE_ASSISTANT) == true,
         )
     }
 
-    fun run(text: String) {
-        if (text.isBlank()) return
-        viewModelScope.launch {
-            val result = withContext(Dispatchers.Default) { pipeline.handle(text) }
-            _state.value = when (result) {
-                is CommandResult.Handled -> {
-                    // Same fix as the voice path: a Delegate outcome carries an
-                    // intent for another app, and it has to reach an Activity or
-                    // the tool silently does nothing.
-                    val delegate = result.outcome as? ToolOutcome.Delegate
-                    if (delegate != null) {
-                        _state.value = _state.value.copy(
-                            pendingIntent = PendingIntentLaunch(
-                                intent = delegate.intent,
-                                id = nextIntentId++,
-                            ),
-                        )
+    fun hasMicPermission(): Boolean = speechInput.hasMicPermission()
+
+    fun toggleMic() {
+        if (_state.value.listening) {
+            speechInput.stop()
+        } else {
+            cancelGeneration()
+            speechOutput.stop()
+            _state.value = _state.value.copy(status = AssistantStatus.Listening, partial = "")
+            speechInput.start()
+        }
+    }
+
+    fun stopListening() = speechInput.stop()
+
+    fun speak(text: String) = speechOutput.speak(text)
+
+    fun submit(raw: String) {
+        val text = raw.trim()
+        if (text.isEmpty()) return
+
+        activeTurnJob?.cancel()
+        speechOutput.stop()
+        speechInput.stop()
+
+        val exchangeId = nextExchangeId++
+        val placeholder = Exchange(
+            id = exchangeId,
+            utterance = text,
+            reply = "",
+            trace = "",
+            tier = null,
+            outcomeKind = OutcomeKind.Chat,
+            isStreaming = true,
+        )
+
+        _state.value = _state.value.copy(
+            status = AssistantStatus.Thinking,
+            partial = "",
+            voiceLevel = 0f,
+            loadingNotice = null,
+            pendingIntent = null,
+            exchanges = _state.value.exchanges + placeholder,
+        )
+
+        activeTurnJob = viewModelScope.launch {
+            val chunker = SentenceChunker()
+            var streamedAnySpeech = false
+            val autoSpeak = _state.value.settings.autoSpeakReplies
+            try {
+                pipeline.handleStream(text).collect { event ->
+                    when (event) {
+                        is PipelineEvent.AiLoading -> {
+                            _state.value = _state.value.copy(loadingNotice = event.message)
+                        }
+
+                        is PipelineEvent.ChatDelta -> {
+                            replaceExchange(exchangeId) { ex ->
+                                ex.copy(
+                                    reply = event.accumulated,
+                                    outcomeKind = OutcomeKind.Chat,
+                                    tier = RoutingTier.CHAT_MODEL,
+                                    isStreaming = true,
+                                )
+                            }
+                            _state.value = _state.value.copy(
+                                status = AssistantStatus.Replying,
+                                loadingNotice = null,
+                            )
+                            if (autoSpeak) {
+                                chunker.push(event.chunk).forEach { sentence ->
+                                    speechOutput.speakAppend(sentence)
+                                    streamedAnySpeech = true
+                                }
+                            }
+                        }
+
+                        is PipelineEvent.Finished -> {
+                            val finalExchange = exchangeFor(exchangeId, text, event.result)
+                            replaceExchange(exchangeId) { finalExchange }
+                            _state.value = _state.value.copy(
+                                status = AssistantStatus.Idle,
+                                loadingNotice = null,
+                            )
+                            persistCurrentThread()
+                            if (autoSpeak) {
+                                if (streamedAnySpeech) {
+                                    chunker.flush()?.let { speechOutput.speakAppend(it) }
+                                } else if (finalExchange.reply.isNotBlank()) {
+                                    speechOutput.speak(finalExchange.reply)
+                                }
+                            }
+                        }
                     }
-                    _state.value.copy(
-                        lastReply = result.spoken,
-                        lastTrace = "rule ${result.intent.ruleId} · " +
-                            "%.0f%%".format(result.intent.confidence * 100f) +
-                            " · " + result.intent.call.args.keys.joinToString(", ") +
-                            if (delegate != null) " · delegated" else "",
-                    )
                 }
-
-                is CommandResult.NeedsInput ->
-                    _state.value.copy(lastReply = result.prompt, lastTrace = "clarify")
-
-                is CommandResult.Chat ->
-                    // Tier 2 answered. No rule fired and no tool ran, so the trace
-                    // must not borrow the "rule … · confidence%" shape - that line
-                    // is what tells the user which tier decided, and here the honest
-                    // answer is "the chat model, with no tool involved".
-                    _state.value.copy(
-                        lastReply = result.text.ifBlank { "I don't know how to do that yet" },
-                        lastTrace = "tier 2 · chat · ${result.text.length} chars",
-                    )
-
-                is CommandResult.Escalated ->
-                    _state.value.copy(
-                        lastReply = if (AssistantRuntime.isTier1Ready) {
-                            // Tier 1 ran and declined: the model was asked and
-                            // chose not to call a tool. That is a real answer
-                            // from the cascade, not a missing feature.
-                            "Tier 1 saw this and could not call a tool"
-                        } else {
-                            "Not handled offline — no chat model installed"
-                        },
-                        lastTrace = "escalated · ${result.intent.domains}",
-                    )
-
-                is CommandResult.Ignored ->
-                    _state.value.copy(lastReply = "", lastTrace = "ignored")
+            } catch (e: CancellationException) {
+                replaceExchange(exchangeId) { it.copy(isStreaming = false) }
+                throw e
             }
         }
     }
 
-    fun installed() {
-        // Kept as a one-liner so the screen can show it; no side effects.
-        _state.value = _state.value.copy(resolverInstalled = true)
-    }
-
-    /** Called by the Activity *after* a delegated intent has been started. */
-    fun consumePendingIntent() {
-        _state.value = _state.value.copy(pendingIntent = null)
-    }
-
-    /**
-     * Device gate. Loads a `.litertlm` from the sandbox, runs the library's own
-     * benchmark across every backend this device might support, and reports
-     * which one actually works.
-     *
-     * This exists because every published FunctionGemma number is a Snapdragon.
-     * Nothing about a Tensor G3 can be inferred from them, so the only honest way
-     * to pick a backend is to load the file and measure. [LlmEngines] encodes
-     * the conclusion this button produced.
-     */
-    fun benchmarkModel(fileName: String = DEFAULT_MODEL_FILE) {
-        if (_state.value.benchBusy) return
+    fun cancelGeneration() {
+        activeTurnJob?.cancel()
+        activeTurnJob = null
+        pipeline.cancelGeneration()
+        speechOutput.stop()
         _state.value = _state.value.copy(
-            benchBusy = true,
-            benchResult = "loading $fileName…",
+            status = AssistantStatus.Idle,
+            loadingNotice = null,
+            exchanges = _state.value.exchanges.map { if (it.isStreaming) it.copy(isStreaming = false) else it },
         )
+    }
+
+    fun newConversation() {
+        cancelGeneration()
+        pipeline.resetConversation()
+        _state.value = _state.value.copy(
+            activeConversationId = UUID.randomUUID().toString(),
+            exchanges = emptyList(),
+            destination = AppDestination.HOME,
+        )
+    }
+
+    fun openConversation(saved: SavedConversation) {
+        cancelGeneration()
+        pipeline.resetConversation()
+        val restored = saved.exchanges.map { s ->
+            Exchange(
+                id = nextExchangeId++,
+                utterance = s.utterance,
+                reply = s.reply,
+                trace = s.trace,
+                tier = if (s.isChat) RoutingTier.CHAT_MODEL else RoutingTier.DETERMINISTIC,
+                outcomeKind = if (s.isChat) OutcomeKind.Chat else OutcomeKind.Handled,
+                modelLabel = s.modelLabel,
+            )
+        }
+        _state.value = _state.value.copy(
+            activeConversationId = saved.id,
+            exchanges = restored,
+            destination = AppDestination.HOME,
+        )
+    }
+
+    fun deleteConversation(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            historyStore.delete(id)
+            refreshHistory()
+        }
+        if (_state.value.activeConversationId == id) {
+            newConversation()
+        }
+    }
+
+    private fun refreshHistory() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val items = historyStore.list()
+            _state.value = _state.value.copy(history = items)
+        }
+    }
+
+    private fun persistCurrentThread() {
+        val current = _state.value
+        val nonEmpty = current.exchanges.filter { it.utterance.isNotBlank() && it.reply.isNotBlank() }
+        if (nonEmpty.isEmpty()) return
+        val title = nonEmpty.first().utterance.take(42)
+        val saved = SavedConversation(
+            id = current.activeConversationId,
+            title = title,
+            updatedAtMs = System.currentTimeMillis(),
+            exchanges = nonEmpty.map {
+                SavedExchange(
+                    utterance = it.utterance,
+                    reply = it.reply,
+                    trace = it.trace,
+                    modelLabel = it.modelLabel,
+                    isChat = it.outcomeKind == OutcomeKind.Chat,
+                )
+            },
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            historyStore.upsert(saved)
+            val updated = historyStore.list()
+            _state.value = _state.value.copy(history = updated)
+        }
+    }
+
+    // ---- Model & Settings Management ---------------------------------------
+
+    fun selectProvider(provider: AiProvider) {
+        viewModelScope.launch { settingsStore.setProvider(provider) }
+    }
+
+    fun selectLocalModel(path: String) {
         viewModelScope.launch {
-            val result = runCatching {
-                var ambiguityNote = ""
-                val cached = withContext(Dispatchers.IO) {
-                    val sandbox = File(getApplication<Application>().filesDir, "models")
-                    // Prefer the sandbox copy: /sdcard/Download is unreadable under scoped
-                    // storage, and shell-pushed models land in files/models/ directly.
-                    // ModelResolver names whichever bundle it skipped — it used to take
-                    // the *smallest* one silently, which benchmarked the wrong target and
-                    // reported success.
-                    ModelResolver.resolve(sandbox, fileName, DEFAULT_MODEL_FILE)
-                        ?.also { ambiguityNote = it.ambiguityNote() }
-                        ?.file
-                        ?: stageModel(getApplication(), fileName)
+            settingsStore.setLocalModel(path)
+            settingsStore.setProvider(AiProvider.LOCAL_LITERT)
+        }
+    }
+
+    fun setLocalAccelerator(pref: LocalAcceleratorPreference) {
+        viewModelScope.launch { settingsStore.setLocalAccelerator(pref) }
+    }
+
+    fun saveRemoteConfig(preset: RemoteApiPreset, baseUrl: String, apiKey: String, model: String) {
+        viewModelScope.launch {
+            settingsStore.setRemoteConfig(preset, baseUrl, apiKey, model)
+            settingsStore.setProvider(AiProvider.REMOTE_API)
+            _state.value = _state.value.copy(statusBanner = "API configuration saved")
+        }
+    }
+
+    fun refreshInstalledModels() {
+        viewModelScope.launch {
+            val models = modelManager.listInstalled()
+            _state.value = _state.value.copy(installedModels = models)
+        }
+    }
+
+    fun importLocalModel(uri: Uri) {
+        transferJob?.cancel()
+        transferJob = viewModelScope.launch {
+            modelManager.importFromUri(uri).collect { event ->
+                handleTransferEvent("Importing model…", event)
+            }
+        }
+    }
+
+    fun downloadCatalogModel(artifact: ModelArtifact) {
+        transferJob?.cancel()
+        transferJob = viewModelScope.launch {
+            modelManager.download(artifact).collect { event ->
+                handleTransferEvent("Downloading ${artifact.displayName}…", event)
+            }
+        }
+    }
+
+    fun cancelTransfer() {
+        transferJob?.cancel()
+        transferJob = null
+        _state.value = _state.value.copy(transfer = null, statusBanner = "Transfer cancelled")
+    }
+
+    fun deleteLocalModel(file: File) {
+        viewModelScope.launch {
+            if (_state.value.settings.localModelPath == file.absolutePath) {
+                AssistantRuntime.releaseModels()
+                settingsStore.setLocalModel(null)
+            }
+            modelManager.deleteModel(file)
+            refreshInstalledModels()
+        }
+    }
+
+    private suspend fun handleTransferEvent(label: String, event: ModelTransferEvent) {
+        when (event) {
+            is ModelTransferEvent.Progress -> {
+                _state.value = _state.value.copy(
+                    transfer = TransferProgressUi(
+                        label = label,
+                        fraction = event.fraction,
+                        bytesDoneMiB = event.bytesDone / (1024 * 1024),
+                        totalBytesMiB = (event.totalBytes.coerceAtLeast(0L)) / (1024 * 1024),
+                    ),
+                    statusBanner = null,
+                )
+            }
+            is ModelTransferEvent.Completed -> {
+                _state.value = _state.value.copy(
+                    transfer = null,
+                    statusBanner = "Ready: ${event.model.displayName} (${event.model.sizeMiB} MiB)",
+                )
+                settingsStore.setLocalModel(event.model.file.absolutePath)
+                settingsStore.setProvider(AiProvider.LOCAL_LITERT)
+                refreshInstalledModels()
+            }
+            is ModelTransferEvent.Failed -> {
+                _state.value = _state.value.copy(
+                    transfer = null,
+                    statusBanner = event.message,
+                )
+            }
+        }
+    }
+
+    fun refreshAiCoreStatus() {
+        viewModelScope.launch {
+            val status = LlmEngines.checkAiCoreStatus()
+            _state.value = _state.value.copy(aiCoreStatus = status)
+        }
+    }
+
+    fun downloadAiCore() {
+        viewModelScope.launch {
+            LlmEngines.downloadAiCore().collect { ev ->
+                when (ev) {
+                    is AiCoreDownloadEvent.Started ->
+                        _state.value = _state.value.copy(aiCoreDownloadMessage = "Downloading Gemini Nano…")
+                    is AiCoreDownloadEvent.Progress -> {
+                        val mib = ev.bytesDownloaded / (1024 * 1024)
+                        _state.value = _state.value.copy(aiCoreDownloadMessage = "Downloaded $mib MiB…")
+                    }
+                    AiCoreDownloadEvent.Completed -> {
+                        _state.value = _state.value.copy(
+                            aiCoreStatus = AiCoreStatus.AVAILABLE,
+                            aiCoreDownloadMessage = "Gemini Nano is ready",
+                        )
+                        settingsStore.setProvider(AiProvider.AICORE_NANO)
+                    }
+                    is AiCoreDownloadEvent.Failed -> {
+                        _state.value = _state.value.copy(aiCoreDownloadMessage = ev.message)
+                    }
                 }
-                "loaded ${cached.name} (${cached.length() / (1024 * 1024)} MiB)"
-                    .plus(if (ambiguityNote.isEmpty()) "" else "\n$ambiguityNote")
-                    .also { msg -> _state.value = _state.value.copy(benchResult = msg) }
-                val npuDir =
-                    File(getApplication<Application>().filesDir, "npu").absolutePath
-                BenchmarkRunner().run(
-                    modelPath = cached.absolutePath,
-                    prefillTokens = BENCH_PREFILL_TOKENS,
-                    decodeTokens = BENCH_DECODE_TOKENS,
-                    includeNpu = true,
-                    // The Tensor NPU dispatch library is NOT in litertlm-android; it
-                    // is built from source and staged into files/npu/ so that
-                    // Backend.NPU(dir) can dlopen it. /data/local/tmp is shell-only
-                    // and unreadable by the app, hence the sandbox copy.
-                    npuLibraryDir = npuDir,
-                ).summary()
+            }
+        }
+    }
+
+    fun setAutoSpeak(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setAutoSpeak(enabled) }
+    }
+
+    fun setSpeechRate(rate: Float) {
+        viewModelScope.launch { settingsStore.setSpeechRate(rate) }
+    }
+
+    fun setShowDeveloperTraces(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setShowDeveloperTraces(enabled) }
+    }
+
+    fun setPrewarmModel(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setPrewarmModel(enabled) }
+    }
+
+    fun benchmarkModel() {
+        if (_state.value.benchBusy) return
+        val modelPath = _state.value.settings.localModelPath
+            ?: _state.value.installedModels.firstOrNull()?.file?.absolutePath
+        if (modelPath == null) {
+            _state.value = _state.value.copy(benchResult = "Import or download a .litertlm model in Models first.")
+            return
+        }
+        _state.value = _state.value.copy(benchBusy = true, benchResult = "Benchmarking GPU & CPU…")
+        viewModelScope.launch {
+            val res = runCatching {
+                BenchmarkRunner().run(modelPath = modelPath).summary()
             }
             _state.value = _state.value.copy(
                 benchBusy = false,
-                benchResult = result.getOrElse { "failed: ${it.message ?: it::class.java.simpleName}" },
+                benchResult = res.getOrElse { "Benchmark failed: ${it.message ?: it::class.java.simpleName}" },
             )
         }
     }
 
-    private fun stageModel(app: Application, fileName: String): File {
-        val source = File(
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-            fileName,
-        )
-        require(source.exists()) { "$fileName is not in Downloads" }
-        val target = File(app.cacheDir, "models/$fileName")
-        target.parentFile?.mkdirs()
-        if (target.length() != source.length()) {
-            source.inputStream().use { input ->
-                target.outputStream().use { output -> input.copyTo(output) }
-            }
-        }
-        return target
+    fun consumePendingIntent() {
+        _state.value = _state.value.copy(pendingIntent = null)
     }
 
-    companion object {
-        private const val DEFAULT_MODEL_FILE = "functiongemma-mobile-actions.litertlm"
-        /**
-         * 128 prefill tokens — what a *subsetted* tool schema actually costs, not
-         * the 512 the published TTFT numbers assume. Measuring 512 would paint a
-         * prettier picture than the thing we ship.
-         */
-        private const val BENCH_PREFILL_TOKENS = 128
-        private const val BENCH_DECODE_TOKENS = 32
+    private fun replaceExchange(id: Long, transform: (Exchange) -> Exchange) {
+        val current = _state.value.exchanges
+        val idx = current.indexOfLast { it.id == id }
+        if (idx < 0) return
+        val copy = current.toMutableList()
+        copy[idx] = transform(copy[idx])
+        _state.value = _state.value.copy(exchanges = copy)
+    }
+
+    private fun onSpeechError(error: SpeechError) {
+        val exchange = Exchange(
+            id = nextExchangeId++,
+            utterance = "",
+            reply = error.message,
+            trace = "speech/${error.name.lowercase()}",
+            tier = null,
+            outcomeKind = OutcomeKind.Escalated,
+        )
+        _state.value = _state.value.copy(
+            status = AssistantStatus.Idle,
+            listening = false,
+            voiceLevel = 0f,
+            exchanges = _state.value.exchanges + exchange,
+        )
+    }
+
+    private fun exchangeFor(id: Long, utterance: String, result: CommandResult): Exchange {
+        _state.value = _state.value.copy(pendingIntent = null)
+        return when (result) {
+            is CommandResult.Handled -> {
+                (result.outcome as? ToolOutcome.Delegate)?.let { delegate ->
+                    _state.value = _state.value.copy(
+                        pendingIntent = PendingIntentLaunch(delegate.intent, nextIntentId++),
+                    )
+                }
+                val tool = Catalog.byId[result.intent.call.toolId]
+                Exchange(
+                    id = id,
+                    utterance = utterance,
+                    reply = result.spoken,
+                    trace = "${tool?.title ?: "?"} · ${result.intent.ruleId} · ${"%.0f%%".format(result.intent.confidence * 100f)}",
+                    tier = result.intent.tier,
+                    outcomeKind = OutcomeKind.Handled,
+                    card = ToolCardMapper.map(result.intent.call, result.outcome, result.spoken),
+                )
+            }
+            is CommandResult.NeedsInput -> Exchange(
+                id = id,
+                utterance = utterance,
+                reply = result.prompt,
+                trace = "clarify · ${result.missing.joinToString(", ")}",
+                tier = RoutingTier.DETERMINISTIC,
+                outcomeKind = OutcomeKind.NeedsInput,
+                suggestions = result.suggestions,
+            )
+            is CommandResult.Chat -> Exchange(
+                id = id,
+                utterance = utterance,
+                reply = result.text,
+                trace = "ai · ${result.modelLabel} · ${result.text.length} chars",
+                tier = RoutingTier.CHAT_MODEL,
+                outcomeKind = OutcomeKind.Chat,
+                modelLabel = result.modelLabel,
+            )
+            is CommandResult.Cancelled -> Exchange(
+                id = id,
+                utterance = utterance,
+                reply = "Cancelled.",
+                trace = "cancelled",
+                tier = RoutingTier.DETERMINISTIC,
+                outcomeKind = OutcomeKind.Ignored,
+            )
+            is CommandResult.Escalated -> Exchange(
+                id = id,
+                utterance = utterance,
+                reply = "No AI backend is active for open-ended questions. Tap the model pill above to enable On-Device GPU, Gemini Nano, or a custom API.",
+                trace = "escalated · ${result.reason}",
+                tier = null,
+                outcomeKind = OutcomeKind.Escalated,
+            )
+            is CommandResult.Ignored -> Exchange(
+                id = id,
+                utterance = utterance,
+                reply = "",
+                trace = "ignored",
+                tier = null,
+                outcomeKind = OutcomeKind.Ignored,
+            )
+        }
+    }
+
+    override fun onCleared() {
+        activeTurnJob?.cancel()
+        transferJob?.cancel()
+        speechInput.release()
+        speechOutput.release()
+        super.onCleared()
     }
 }

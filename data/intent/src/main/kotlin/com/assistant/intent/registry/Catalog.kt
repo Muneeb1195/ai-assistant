@@ -4,20 +4,7 @@ import com.assistant.model.ToolDomain
 import com.assistant.model.ToolId
 
 /**
- * The assistant's tool catalog.
- *
- * Two jobs:
- *
- * 1. **Contract for the Android tool layer.** `:data:tools` implements these;
- *    the ids here are what the router emits and what the executor dispatches
- *    on. Adding a capability means adding an entry here plus a rule plus a
- *    fixture — in that order.
- *
- * 2. **Phase 3 prompt scaffolding.** [domainsFor] exists so the cascade can
- *    send FunctionGemma only the small slice of the catalog relevant to an
- *    utterance. With ~22 tools the full schema is ~2,000–4,000 prefill tokens,
- *    which is the difference between a 0.3 s and a multi-second time-to-first
- *    token. Subsetting is why the [ToolDomain] taxonomy is not optional.
+ * The assistant's tool catalog (33 deterministic Tier 0 capabilities).
  */
 object Catalog {
 
@@ -59,6 +46,22 @@ object Catalog {
                 ParamSpec("time", "When to surface the reminder, if a time was given.", ParamType.TIME, required = false),
             ),
         ),
+        ToolDefinition(
+            id = ToolId("time.reminder.list"),
+            title = "Reminders",
+            domain = ToolDomain.TIME,
+            description = "Show or read saved reminders.",
+        ),
+        ToolDefinition(
+            id = ToolId("calendar.add"),
+            title = "Add calendar event",
+            domain = ToolDomain.TIME,
+            description = "Create a new calendar event with a title and optional time.",
+            params = listOf(
+                ParamSpec("title", "Title of the event.", ParamType.STRING),
+                ParamSpec("time", "Start time for the event, if specified.", ParamType.TIME, required = false),
+            ),
+        ),
 
         // ---- QUERY ------------------------------------------------------
         ToolDefinition(
@@ -92,6 +95,26 @@ object Catalog {
             description = "Evaluate an arithmetic expression exactly. The executor computes, never guesses.",
             params = listOf(
                 ParamSpec("expression", "The sum as spoken, digits and operator words.", ParamType.STRING),
+            ),
+        ),
+        ToolDefinition(
+            id = ToolId("query.convert"),
+            title = "Unit conversion",
+            domain = ToolDomain.QUERY,
+            description = "Convert between units (length, weight, temperature, volume, speed, data) or percentages.",
+            params = listOf(
+                ParamSpec("expression", "Conversion expression, e.g. '10 km to miles' or '15% of 240'.", ParamType.STRING),
+            ),
+        ),
+        ToolDefinition(
+            id = ToolId("query.random"),
+            title = "Random",
+            domain = ToolDomain.QUERY,
+            description = "Flip a coin, roll a die, or pick a random number.",
+            params = listOf(
+                ParamSpec("kind", "One of: coin, dice, number.", ParamType.STRING),
+                ParamSpec("min", "Minimum integer for number mode.", ParamType.NUMBER, required = false),
+                ParamSpec("max", "Maximum integer for number or dice mode.", ParamType.NUMBER, required = false),
             ),
         ),
         ToolDefinition(
@@ -175,6 +198,18 @@ object Catalog {
             domain = ToolDomain.MEDIA,
             description = "Pause or stop whatever is currently playing.",
         ),
+        ToolDefinition(
+            id = ToolId("media.next"),
+            title = "Next track",
+            domain = ToolDomain.MEDIA,
+            description = "Skip to the next song or track.",
+        ),
+        ToolDefinition(
+            id = ToolId("media.previous"),
+            title = "Previous track",
+            domain = ToolDomain.MEDIA,
+            description = "Go back to the previous song or track.",
+        ),
 
         // ---- APP --------------------------------------------------------
         ToolDefinition(
@@ -184,6 +219,15 @@ object Catalog {
             description = "Open an installed application by name.",
             params = listOf(
                 ParamSpec("appName", "The app to open, e.g. Spotify or Maps.", ParamType.STRING),
+            ),
+        ),
+        ToolDefinition(
+            id = ToolId("camera.open"),
+            title = "Open camera",
+            domain = ToolDomain.APP,
+            description = "Open the camera to take a photo or selfie.",
+            params = listOf(
+                ParamSpec("mode", "Optional mode: photo, selfie, video.", ParamType.STRING, required = false),
             ),
         ),
 
@@ -211,9 +255,19 @@ object Catalog {
             id = ToolId("device.volume"),
             title = "Volume",
             domain = ToolDomain.DEVICE,
-            description = "Raise, lower, mute or unmute the media and ringer volume.",
+            description = "Raise, lower, mute, unmute, or set media volume percentage.",
             params = listOf(
-                ParamSpec("direction", "One of: up, down, mute, unmute.", ParamType.STRING),
+                ParamSpec("direction", "One of: up, down, mute, unmute.", ParamType.STRING, required = false),
+                ParamSpec("percent", "Target volume percentage, 0-100.", ParamType.NUMBER, required = false),
+            ),
+        ),
+        ToolDefinition(
+            id = ToolId("settings.open"),
+            title = "Open settings",
+            domain = ToolDomain.DEVICE,
+            description = "Open Android settings or a specific settings section.",
+            params = listOf(
+                ParamSpec("section", "Optional section: battery, storage, sound, display, apps, security, location.", ParamType.STRING, required = false),
             ),
         ),
 
@@ -276,18 +330,8 @@ object Catalog {
 
     fun byDomain(domain: ToolDomain): List<ToolDefinition> = ALL.filter { it.domain == domain }
 
-    /**
-     * The subset of the catalog relevant to [domains], returned in a stable
-     * order so the Phase 3 prompt cache can actually hit.
-     *
-     * If the classifier produced nothing usable we fall back to an empty set,
-     * which tells the caller to send the full schema rather than a guess —
-     * a wrong subset costs 85%-accuracy tool selection, an empty one costs
-     * nothing.
-     */
     fun domainsFor(domains: Set<ToolDomain>): List<ToolDefinition> {
         if (domains.isEmpty()) return emptyList()
-        val wanted = domains
-        return ALL.filter { it.domain in wanted }
+        return ALL.filter { it.domain in domains }
     }
 }

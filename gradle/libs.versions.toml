@@ -1,18 +1,16 @@
 [versions]
 kotlin = "2.4.21"
-litertlm = "0.18.0"
-gson = "2.14.0"
+litertlm = "0.19.1"
+mlkitGenaiPrompt = "1.0.0-beta5"
+datastore = "1.3.0"
 agp = "9.4.0"
 androidxCore = "1.19.1"
 androidxActivity = "1.13.0"
 androidxLifecycle = "2.11.0"
 composeBom = "2026.09.00"
-# material3 is pinned AHEAD of the BOM on purpose: the BOM's 1.4.0 keeps the
-# Expressive theme internal, while 1.5.0-beta01 exposes MaterialExpressiveTheme,
-# MotionScheme and the expressive components as public experimental API behind
-# @ExperimentalMaterial3ExpressiveApi. Re-check on every BOM bump — the day the
-# BOM ships >= 1.5.0 stable this pin should go away.
-material3 = "1.5.0-beta01"
+# Material 3 1.5.0 stable graduates MaterialExpressiveTheme, MotionScheme,
+# LoadingIndicator, WavyProgressIndicator, and expressive button shapes.
+material3 = "1.5.0"
 coroutines = "1.11.0"
 timber = "5.0.1"
 kotlinxSerialization = "1.11.0"
@@ -50,24 +48,16 @@ androidx-compose-ui-graphics = { module = "androidx.compose.ui:ui-graphics" }
 androidx-compose-ui-tooling = { module = "androidx.compose.ui:ui-tooling" }
 androidx-compose-ui-tooling-preview = { module = "androidx.compose.ui:ui-tooling-preview" }
 androidx-compose-material3 = { module = "androidx.compose.material3:material3", version.ref = "material3" }
-# material3 no longer pulls the icon set transitively, so Mic/Send/Close need
-# an explicit declaration. The "extended" artifact is ~5MB of unused art.
-androidx-compose-material-icons-core = { module = "androidx.compose.material:material-icons-core" }
-# Filled.Mic / MicOff / GraphicEq live here, not in -core. Costs ~5MB of APK for
-# a handful of glyphs — swap for a hand-drawn mic canvas if the size matters.
-androidx-compose-material-icons-extended = { module = "androidx.compose.material:material-icons-extended" }
+androidx-datastore-preferences = { module = "androidx.datastore:datastore-preferences", version.ref = "datastore" }
 
 timber = { module = "com.jakewharton.timber:timber", version.ref = "timber" }
 
-# --- LiteRT-LM (on-device LLM runtime) ----------------------------------
-# Google AI Edge's successor to MediaPipe LLM Inference (which is
-# deprecated/maintenance-only). Kotlin-first, and the only Android runtime
-# that exposes a first-class GOOGLE_TENSOR backend plus native tool calling.
+# --- On-device LLM runtimes ----------------------------------------------
+# Official Maven LiteRT-LM artifact: universal GPU (OpenCL/OpenGL) + CPU
+# execution without shipping vendor-specific NPU native libraries.
 litertlm-android = { module = "com.google.ai.edge.litertlm:litertlm-android", version.ref = "litertlm" }
-
-gson = { module = "com.google.code.gson:gson", version.ref = "gson" }
-# litertlm-android 0.18.0 depends on kotlin-reflect at compile scope.
-kotlin-reflect = { module = "org.jetbrains.kotlin:kotlin-reflect", version.ref = "kotlin" }
+# Built-in Gemini Nano via Android AICore (near-zero APK overhead on supported devices).
+mlkit-genai-prompt = { module = "com.google.mlkit:genai-prompt", version.ref = "mlkitGenaiPrompt" }
 
 junit = { module = "junit:junit", version.ref = "junit" }
 truth = { module = "com.google.truth:truth", version.ref = "truth" }

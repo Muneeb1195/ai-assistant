@@ -1,5 +1,9 @@
 package com.assistant.tools
 
+import android.app.AlarmManager
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.SearchManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -13,13 +17,20 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.provider.AlarmClock
+import android.provider.CalendarContract
+import android.provider.MediaStore
 import android.provider.Settings
 import android.view.KeyEvent
 import com.assistant.common.Calculator
 import com.assistant.common.Clock
+import com.assistant.common.UnitConverter
 import com.assistant.model.Arg
 import com.assistant.model.TimePoint
 import com.assistant.model.ToolCall
+import java.time.LocalDateTime
+import java.time.ZoneId
+import kotlin.math.roundToInt
+import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import timber.log.Timber
@@ -50,6 +61,7 @@ class IntentToolExecutor(
 ) : ToolExecutor {
 
     private val packageManager: PackageManager get() = context.packageManager
+    private val reminderStore: ReminderStore by lazy { ReminderStore(context) }
 
     override suspend fun execute(call: ToolCall): ToolOutcome {
         Timber.d("exec %s %s", call.toolId.value, call.args)
@@ -68,29 +80,37 @@ class IntentToolExecutor(
         return when (id) {
             "time.alarm.set" -> setAlarm(call)
             "time.timer.set" -> setTimer(call)
+            "time.reminder.add" -> addReminder(call)
+            "time.reminder.list" -> listReminders()
+            "calendar.add" -> addCalendarEvent(call)
             "call.dial" -> dial(call)
             "navigation.start" -> navigate(call)
             "message.sms" -> sms(call)
             "message.whatsapp" -> whatsapp(call)
             "app.open" -> openApp(call)
-            "media.pause" -> pauseMedia()
+            "camera.open" -> openCamera(call)
+            "media.play" -> mediaPlay(call)
+            "media.pause" -> dispatchMediaKey("media.pause", KeyEvent.KEYCODE_MEDIA_PAUSE, "Paused")
+            "media.next" -> dispatchMediaKey("media.next", KeyEvent.KEYCODE_MEDIA_NEXT, "Skipped to next track")
+            "media.previous" -> dispatchMediaKey("media.previous", KeyEvent.KEYCODE_MEDIA_PREVIOUS, "Back to previous track")
             "device.flashlight" -> torch(call)
+            "device.volume" -> adjustVolume(call)
+            "setting.dnd" -> setDnd(call)
+            "settings.open" -> openSettings(call)
             "query.time" -> tellTime(call)
             "query.date" -> tellDate(call)
             "query.calculate" -> calculate(call)
+            "query.convert" -> convertUnits(call)
+            "query.random" -> randomQuery(call)
             "query.battery" -> tellBattery(call)
             "query.search" -> search(call)
             "network.wifi" -> wifi(call)
             "query.weather" -> weather(call)
             "network.bluetooth",
             "network.airplane",
-            "setting.dnd",
-            "device.volume",
             "device.brightness",
-            "media.play",
             "notification.read",
             "screen.summarize",
-            "time.reminder.add",
             -> settingsPanel(id, call)
             else -> ToolOutcome.NotImplemented(id, "No executor for '$id' yet")
         }
@@ -242,12 +262,196 @@ class IntentToolExecutor(
 
     // ---- things we really control ---------------------------------------
 
-    private fun pauseMedia(): ToolOutcome {
+    private fun dispatchMediaKey(toolId: String, keyCode: Int, spoken: String): ToolOutcome {
         val audio = context.getSystemService(AudioManager::class.java)
-            ?: return ToolOutcome.Failed("media.pause", "No audio service")
-        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE))
-        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE))
-        return ToolOutcome.Done("media.pause", "Paused")
+            ?: return ToolOutcome.Failed(toolId, "No audio service")
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+        return ToolOutcome.Done(toolId, spoken)
+    }
+
+    private fun adjustVolume(call: ToolCall): ToolOutcome {
+        val audio = context.getSystemService(AudioManager::class.java)
+            ?: return ToolOutcome.Failed("device.volume", "No audio service")
+        val percent = (call.args["percent"] as? Arg.Num)?.value
+        if (percent != null) {
+            val clamped = percent.coerceIn(0.0, 100.0)
+            val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val target = ((clamped / 100.0) * max).roundToInt().coerceIn(0, max)
+            audio.setStreamVolume(AudioManager.STREAM_MUSIC, target, AudioManager.FLAG_SHOW_UI)
+            return ToolOutcome.Done("device.volume", "Volume set to ${clamped.roundToInt()}%")
+        }
+        val direction = call.text("direction")?.lowercase() ?: "up"
+        val (flag, spoken) = when (direction) {
+            "up" -> AudioManager.ADJUST_RAISE to "Volume up"
+            "down" -> AudioManager.ADJUST_LOWER to "Volume down"
+            "mute" -> AudioManager.ADJUST_MUTE to "Muted"
+            "unmute" -> AudioManager.ADJUST_UNMUTE to "Unmuted"
+            else -> AudioManager.ADJUST_RAISE to "Volume adjusted"
+        }
+        audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, flag, AudioManager.FLAG_SHOW_UI)
+        return ToolOutcome.Done("device.volume", spoken)
+    }
+
+    private fun setDnd(call: ToolCall): ToolOutcome {
+        val enabled = call.boolOr("enabled", true)
+        val nm = context.getSystemService(NotificationManager::class.java)
+        if (nm != null && nm.isNotificationPolicyAccessGranted) {
+            nm.setInterruptionFilter(
+                if (enabled) NotificationManager.INTERRUPTION_FILTER_PRIORITY
+                else NotificationManager.INTERRUPTION_FILTER_ALL,
+            )
+            return ToolOutcome.Done(
+                "setting.dnd",
+                if (enabled) "Do Not Disturb on" else "Do Not Disturb off",
+            )
+        }
+        val intent = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return ToolOutcome.Delegate(
+            "setting.dnd",
+            intent,
+            "Allow Do Not Disturb access to toggle silently",
+        )
+    }
+
+    private suspend fun addReminder(call: ToolCall): ToolOutcome {
+        val text = call.text("text")
+            ?: return ToolOutcome.Failed("time.reminder.add", "What should I remind you about?")
+        val timePoint = call.timeArg()
+        val triggerMs = timePoint?.let { toEpochMillis(it) }
+        val timeLabel = timePoint?.friendly()
+        val item = withContext(Dispatchers.IO) {
+            reminderStore.add(text = text, triggerAtEpochMs = triggerMs, timeLabel = timeLabel)
+        }
+        if (triggerMs != null) {
+            scheduleReminderAlarm(item.id, item.text, triggerMs)
+        }
+        val msg = if (timeLabel != null) {
+            "Reminder saved: \"$text\" for $timeLabel"
+        } else {
+            "Reminder saved: \"$text\""
+        }
+        return ToolOutcome.Done("time.reminder.add", msg)
+    }
+
+    private suspend fun listReminders(): ToolOutcome {
+        val items = withContext(Dispatchers.IO) { reminderStore.listActive() }
+        if (items.isEmpty()) {
+            return ToolOutcome.Done("time.reminder.list", "You have no active reminders")
+        }
+        val summary = items.joinToString("\n") { r ->
+            if (r.timeLabel != null) "• ${r.text} (${r.timeLabel})" else "• ${r.text}"
+        }
+        return ToolOutcome.Done(
+            "time.reminder.list",
+            "You have ${items.size} reminder${plural(items.size.toLong())}:\n$summary",
+        )
+    }
+
+    private fun scheduleReminderAlarm(id: Long, text: String, triggerMs: Long) {
+        val am = context.getSystemService(AlarmManager::class.java) ?: return
+        val intent = Intent(context, ReminderReceiver::class.java).apply {
+            putExtra(ReminderReceiver.EXTRA_ID, id)
+            putExtra(ReminderReceiver.EXTRA_TEXT, text)
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            id.toInt(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        runCatching { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMs, pi) }
+    }
+
+    private fun toEpochMillis(point: TimePoint): Long {
+        val base = clock.now().toLocalDate().plusDays(point.dayOffset.toLong())
+        val ldt = LocalDateTime.of(base.year, base.month, base.dayOfMonth, point.hour, point.minute, point.second)
+        return ldt.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+    }
+
+    private fun addCalendarEvent(call: ToolCall): ToolOutcome {
+        val title = call.text("title")
+            ?: return ToolOutcome.Failed("calendar.add", "No event title was given")
+        val time = call.timeArg()
+        val intent = Intent(Intent.ACTION_INSERT).apply {
+            data = CalendarContract.Events.CONTENT_URI
+            putExtra(CalendarContract.Events.TITLE, title)
+            time?.let { putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, toEpochMillis(it)) }
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val whenStr = time?.let { " for ${it.friendly()}" }.orEmpty()
+        return ToolOutcome.Delegate("calendar.add", intent, "Creating calendar event \"$title\"$whenStr")
+    }
+
+    private fun openCamera(call: ToolCall): ToolOutcome {
+        val mode = call.text("mode")?.lowercase() ?: "photo"
+        val intent = when (mode) {
+            "video" -> Intent(MediaStore.INTENT_ACTION_VIDEO_CAMERA)
+            "selfie" -> Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
+                putExtra("android.intent.extras.CAMERA_FACING", 1)
+                putExtra("android.intent.extras.LENS_FACING_FRONT", 1)
+                putExtra("android.intent.extra.USE_FRONT_CAMERA", true)
+            }
+            else -> Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
+        }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val spoken = when (mode) {
+            "video" -> "Opening video camera"
+            "selfie" -> "Opening selfie camera"
+            else -> "Opening camera"
+        }
+        return ToolOutcome.Delegate("camera.open", intent, spoken)
+    }
+
+    private fun openSettings(call: ToolCall): ToolOutcome {
+        val section = call.text("section")?.lowercase()
+        val action = when (section) {
+            "battery" -> Intent.ACTION_POWER_USAGE_SUMMARY
+            "storage" -> Settings.ACTION_INTERNAL_STORAGE_SETTINGS
+            "sound", "audio" -> Settings.ACTION_SOUND_SETTINGS
+            "display", "screen" -> Settings.ACTION_DISPLAY_SETTINGS
+            "apps", "applications" -> Settings.ACTION_APPLICATION_SETTINGS
+            "security" -> Settings.ACTION_SECURITY_SETTINGS
+            "privacy" -> Settings.ACTION_PRIVACY_SETTINGS
+            "location" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
+            "wifi", "network" -> Settings.ACTION_WIFI_SETTINGS
+            "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS
+            else -> Settings.ACTION_SETTINGS
+        }
+        val intent = Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val label = section?.let { "$it settings" } ?: "Settings"
+        return ToolOutcome.Delegate("settings.open", intent, "Opening $label")
+    }
+
+    private fun convertUnits(call: ToolCall): ToolOutcome {
+        val expression = call.text("expression")
+            ?: return ToolOutcome.Failed("query.convert", "No conversion was given")
+        return when (val r = UnitConverter.convert(expression)) {
+            is UnitConverter.Result.Converted -> ToolOutcome.Done("query.convert", r.spoken)
+            is UnitConverter.Result.Invalid -> ToolOutcome.Failed("query.convert", "I couldn't convert that")
+        }
+    }
+
+    private fun randomQuery(call: ToolCall): ToolOutcome {
+        return when (call.text("kind")?.lowercase()) {
+            "coin" -> {
+                val side = if (Random.nextBoolean()) "Heads" else "Tails"
+                ToolOutcome.Done("query.random", "It's $side")
+            }
+            "dice" -> {
+                val sides = ((call.args["max"] as? Arg.Num)?.value?.roundToInt() ?: 6).coerceIn(2, 1000)
+                val roll = Random.nextInt(1, sides + 1)
+                ToolOutcome.Done("query.random", "You rolled a $roll")
+            }
+            else -> {
+                val lo = (call.args["min"] as? Arg.Num)?.value?.roundToInt() ?: 1
+                val hi = (call.args["max"] as? Arg.Num)?.value?.roundToInt() ?: 100
+                val low = minOf(lo, hi)
+                val high = maxOf(lo, hi)
+                val pick = Random.nextInt(low, high + 1)
+                ToolOutcome.Done("query.random", "Your random number is $pick")
+            }
+        }
     }
 
     private val flashCameraId: String? by lazy {
@@ -544,12 +748,21 @@ class IntentToolExecutor(
     }
 
     private suspend fun mediaPlay(call: ToolCall): ToolOutcome {
-        val app = call.text("app")
-            ?: return ToolOutcome.NotImplemented(
-                "media.play",
-                "Name the app to play from — there's no public media-search intent",
-            )
-        return openApp(ToolCall(toolId = com.assistant.model.ToolId("app.open"), mapOf("appName" to Arg.Text(app))))
+        val query = call.text("query")?.takeIf { it.isNotBlank() }
+        val app = call.text("app")?.takeIf { it.isNotBlank() }
+        if (query == null && app == null) {
+            return dispatchMediaKey("media.play", KeyEvent.KEYCODE_MEDIA_PLAY, "Resuming playback")
+        }
+        if (query == null && app != null) {
+            return openApp(ToolCall(toolId = com.assistant.model.ToolId("app.open"), mapOf("appName" to Arg.Text(app))))
+        }
+        val intent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+            putExtra(SearchManager.QUERY, query)
+            putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val suffix = app?.let { " on $it" }.orEmpty()
+        return ToolOutcome.Delegate("media.play", intent, "Playing $query$suffix")
     }
 
     // ---- helpers ---------------------------------------------------------

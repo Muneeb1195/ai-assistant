@@ -1,90 +1,97 @@
 package com.assistant.voiceinteraction.pipeline
 
+import com.assistant.llm.EngineBackendKind
 import com.assistant.llm.LlmEngine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import timber.log.Timber
 
 /**
- * Tier 2 of the cascade: the general chat model, reached only when the
- * deterministic router declines *and* [Tier1Handler] declines too.
+ * Single unified AI tier: reached only when Tier 0 deterministic NLU declines (~10% of turns).
  *
- * Tier 2 runs last on purpose. The tiers above it are cheap, deterministic and
- * exact — a regex router costs microseconds and never invents a tool, and a 270M
- * function-calling model constrained to a 6-tool slice answers in about a second.
- * A chat model is the most expensive thing in the cascade and the least
- * constrained, so it must not be reached until both cheaper tiers have declined.
- *
- * This class deliberately holds an [LlmEngine] and nothing else. It must not
- * import `com.google.ai.edge.litertlm` — that is [com.assistant.llm]'s job, and
- * keeping the vendor library behind the interface is what lets the whole tier be
- * tested on a fake engine.
- *
- * Streaming is deliberately **not** offered. [LlmEngine] has no streaming API, and
- * adding one would mean widening the interface for a single caller. The
- * consequence is that the UI shows nothing until the answer is complete; at the
- * default cap that is a few seconds, and the cap is the reason it is not minutes.
+ * Wraps any [LlmEngine] (LiteRT-LM GPU/CPU, AICore Gemini Nano, or BYO Cloud/Ollama API)
+ * with live token streaming, cancellation safety, and never-throw decline semantics.
  */
 class ChatHandler(
     private val engine: LlmEngine,
     private val maxOutputTokens: Int = DEFAULT_MAX_OUTPUT_TOKENS,
 ) {
-    /** A resolved substitute for the router's escalation. */
+    val isReady: Boolean get() = engine.isReady
+    val backendKind: EngineBackendKind get() = engine.backendKind
+    val modelLabel: String get() = engine.modelLabel
+
     sealed interface Outcome {
         data class Answered(val text: String) : Outcome
         data class Declined(val reason: String) : Outcome
     }
 
-    /**
-     * One chat attempt.
-     *
-     * Never throws. A missing model, a blank utterance, a native failure and an
-     * empty reply all arrive as [Outcome.Declined] with a reason, so the caller
-     * can fall through to "I can't help with that" instead of unwinding a
-     * coroutine out of the pipeline.
-     */
+    sealed interface StreamEvent {
+        data class Delta(val chunk: String, val accumulated: String) : StreamEvent
+        data class Completed(val text: String) : StreamEvent
+        data class Declined(val reason: String) : StreamEvent
+    }
+
+    fun streamAnswer(utterance: String): Flow<StreamEvent> = flow {
+        if (!engine.isReady) {
+            emit(StreamEvent.Declined("AI model not ready"))
+            return@flow
+        }
+        val prompt = utterance.trim()
+        if (prompt.isEmpty()) {
+            emit(StreamEvent.Declined("empty utterance"))
+            return@flow
+        }
+
+        val accumulated = StringBuilder()
+        try {
+            engine.streamComplete(prompt, maxOutputTokens).collect { chunk ->
+                if (chunk.isNotEmpty()) {
+                    accumulated.append(chunk)
+                    emit(StreamEvent.Delta(chunk, accumulated.toString()))
+                }
+            }
+        } catch (e: CancellationException) {
+            engine.cancelGeneration()
+            throw e
+        } catch (e: Throwable) {
+            Timber.w(e, "AI stream failed")
+            emit(StreamEvent.Declined(e.message ?: e::class.java.simpleName))
+            return@flow
+        }
+
+        val finalText = accumulated.toString().trim()
+        if (finalText.isEmpty()) {
+            emit(StreamEvent.Declined("AI model returned nothing"))
+            return@flow
+        }
+        Timber.i("AI answered (%s, %d chars)", modelLabel, finalText.length)
+        emit(StreamEvent.Completed(finalText))
+    }
+
     suspend fun answer(utterance: String): Outcome {
-        if (!engine.isReady) return Outcome.Declined("Tier 2 model not loaded")
+        if (!engine.isReady) return Outcome.Declined("AI model not ready")
         if (utterance.isBlank()) return Outcome.Declined("empty utterance")
 
         val text = try {
             engine.complete(utterance.trim(), maxOutputTokens)
         } catch (e: Throwable) {
-            // Cancellation must propagate; everything else is a decline.
-            if (e is kotlinx.coroutines.CancellationException) throw e
-            return Outcome.Declined("chat engine failed: ${e.message ?: e::class.java.simpleName}")
+            if (e is CancellationException) throw e
+            return Outcome.Declined("AI engine failed: ${e.message ?: e::class.java.simpleName}")
         }
 
-        if (text.isBlank()) return Outcome.Declined("chat model returned nothing")
-
-        // Log the answer, not just the fact that one arrived. An empty or
-        // off-distribution reply looks identical to a good one from the outside,
-        // and this is the only place the text is visible.
-        Timber.i("Tier 2 answered (%d chars, cap %d tokens): %s", text.length, maxOutputTokens, text)
+        if (text.isBlank()) return Outcome.Declined("AI model returned nothing")
+        Timber.i("AI answered (%s, %d chars)", modelLabel, text.length)
         return Outcome.Answered(text)
     }
 
-    /**
-     * Releases the engine's native handle. Safe to call more than once, and safe
-     * on a handler whose model never loaded — [LlmEngine.close] is written to
-     * tolerate that.
-     */
-    fun close() {
-        engine.close()
-    }
+    fun resetConversation() = engine.resetConversation()
+
+    fun cancelGeneration() = engine.cancelGeneration()
+
+    fun close() = engine.close()
 
     companion object {
-        /**
-         * Cap on generated tokens.
-         *
-         * This number is arithmetic, not taste. The NPU decode rate for Gemma 3 is
-         * **11.0 tok/s**, so every token costs ~90 ms of waiting:
-         * 64 → ~6 s · 128 → ~12 s · 256 → ~23 s · uncapped → minutes, and an
-         * uncapped generation looks exactly like a hung app.
-         *
-         * 128 tokens is roughly two short paragraphs, which is enough for "what is
-         * the capital of France" and for the follow-ups a voice user actually
-         * asks. Callers that want a longer answer pass a bigger cap and accept a
-         * longer wait; see [ChatHandler].
-         */
-        const val DEFAULT_MAX_OUTPUT_TOKENS = 128
+        const val DEFAULT_MAX_OUTPUT_TOKENS = 512
     }
 }

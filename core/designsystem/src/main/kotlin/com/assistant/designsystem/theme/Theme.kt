@@ -16,48 +16,108 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-/*
- * The assistant spends most of its life on top of another app, so the palette
- * is deliberately quiet. A saturated accent reserved for the one thing the user
- * is meant to read: what the assistant understood.
- */
-private val AssistantBlue = Color(0xFF7FB3FF)
-private val AssistantBlueDark = Color(0xFF3B82F6)
-private val Ink = Color(0xFF0B1220)
-private val InkLight = Color(0xFF10151F)
-
 private val DarkScheme = darkColorScheme(
-    primary = AssistantBlue,
-    onPrimary = Ink,
-    surface = InkLight,
-    onSurface = Color(0xFFE6EAF2),
-    surfaceVariant = Color(0xFF1C2430),
-    onSurfaceVariant = Color(0xFFAEB8C8),
-    error = Color(0xFFFF8A80),
+    primary = Color(0xFFA8C7FA),
+    onPrimary = Color(0xFF062E6F),
+    primaryContainer = Color(0xFF0842A0),
+    onPrimaryContainer = Color(0xFFD3E3FD),
+    secondary = Color(0xFFC2E7FF),
+    onSecondary = Color(0xFF003355),
+    secondaryContainer = Color(0xFF004A77),
+    onSecondaryContainer = Color(0xFFC2E7FF),
+    tertiary = Color(0xFFD7BAFF),
+    onTertiary = Color(0xFF3E1870),
+    tertiaryContainer = Color(0xFF553288),
+    onTertiaryContainer = Color(0xFFEFDBFF),
+    surface = Color(0xFF101318),
+    onSurface = Color(0xFFE3E8F0),
+    surfaceVariant = Color(0xFF1E242E),
+    onSurfaceVariant = Color(0xFFA8B3C5),
+    surfaceContainerLowest = Color(0xFF0B0E13),
+    surfaceContainerLow = Color(0xFF141820),
+    surfaceContainer = Color(0xFF191E28),
+    surfaceContainerHigh = Color(0xFF222836),
+    surfaceContainerHighest = Color(0xFF2C3344),
+    outline = Color(0xFF424C5E),
+    outlineVariant = Color(0xFF2B3342),
+    error = Color(0xFFFFB4AB),
 )
 
 private val LightScheme = lightColorScheme(
-    primary = AssistantBlueDark,
+    primary = Color(0xFF1A73E8),
     onPrimary = Color.White,
-    surface = Color(0xFFFDFCFF),
-    onSurface = Ink,
-    surfaceVariant = Color(0xFFE8EDF6),
-    onSurfaceVariant = Color(0xFF4A5568),
+    primaryContainer = Color(0xFFD3E3FD),
+    onPrimaryContainer = Color(0xFF041E49),
+    secondary = Color(0xFF00639B),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFCEE5FF),
+    onSecondaryContainer = Color(0xFF001D32),
+    tertiary = Color(0xFF6B42B0),
+    onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFEBDDFD),
+    onTertiaryContainer = Color(0xFF24005A),
+    surface = Color(0xFFFAFBFD),
+    onSurface = Color(0xFF111827),
+    surfaceVariant = Color(0xFFE8EEF7),
+    onSurfaceVariant = Color(0xFF475569),
+    surfaceContainerLowest = Color.White,
+    surfaceContainerLow = Color(0xFFF3F6FC),
+    surfaceContainer = Color(0xFFEDF2FA),
+    surfaceContainerHigh = Color(0xFFE4ECF7),
+    surfaceContainerHighest = Color(0xFFDCE5F3),
+    outline = Color(0xFF747E8F),
+    outlineVariant = Color(0xFFC6D0DF),
     error = Color(0xFFB3261E),
 )
 
-/**
- * One size larger than Material's default on the body styles, because this UI is
- * read out loud and often at arm's length on a phone stand in a kitchen.
- */
 private val AssistantTypography = Typography(
-    displaySmall = TextStyle(fontSize = 30.sp, lineHeight = 38.sp, fontWeight = FontWeight.Medium),
-    headlineSmall = TextStyle(fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.Medium),
-    titleLarge = TextStyle(fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.Medium),
-    titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium),
-    bodyLarge = TextStyle(fontSize = 18.sp, lineHeight = 26.sp),
-    bodyMedium = TextStyle(fontSize = 16.sp, lineHeight = 24.sp),
-    labelLarge = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
+    displaySmall = TextStyle(
+        fontSize = 34.sp,
+        lineHeight = 42.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.5).sp,
+    ),
+    headlineMedium = TextStyle(
+        fontSize = 26.sp,
+        lineHeight = 34.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.25).sp,
+    ),
+    headlineSmall = TextStyle(
+        fontSize = 22.sp,
+        lineHeight = 30.sp,
+        fontWeight = FontWeight.Medium,
+    ),
+    titleLarge = TextStyle(
+        fontSize = 20.sp,
+        lineHeight = 28.sp,
+        fontWeight = FontWeight.SemiBold,
+    ),
+    titleMedium = TextStyle(
+        fontSize = 16.sp,
+        lineHeight = 24.sp,
+        fontWeight = FontWeight.Medium,
+    ),
+    bodyLarge = TextStyle(
+        fontSize = 16.sp,
+        lineHeight = 24.sp,
+        fontWeight = FontWeight.Normal,
+    ),
+    bodyMedium = TextStyle(
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        fontWeight = FontWeight.Normal,
+    ),
+    labelLarge = TextStyle(
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        fontWeight = FontWeight.Medium,
+    ),
+    labelMedium = TextStyle(
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        fontWeight = FontWeight.Medium,
+    ),
 )
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -67,21 +127,11 @@ fun AssistantTheme(
     dynamicColor: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    // Material 3 Expressive (material3 1.5.0-beta01, pinned ahead of the BOM in
-    // libs.versions.toml). `MaterialExpressiveTheme` is `MaterialTheme` plus the
-    // expressive motion scheme, so the whole app — both screens, every button
-    // and indicator below it — moves with spring physics by default. The motion
-    // is the theme's; the larger body styles stay ours (read at arm's length).
-    //
-    // The palette is Material You dynamic color: on Android 12+ the scheme is
-    // built from the user's wallpaper, so the app follows the phone instead of
-    // imposing its own blue. The fixed AssistantBlue schemes below are the
-    // fallback for devices without dynamic color (unreachable while minSdk is
-    // 33, kept so the theme still compiles if that ever changes). Both screens
-    // use only theme roles, so this one swap recolours the whole app.
+    val context = LocalContext.current
     val colorScheme = when {
-        dynamicColor -> if (darkTheme) dynamicDarkColorScheme(LocalContext.current)
-            else dynamicLightColorScheme(LocalContext.current)
+        dynamicColor -> runCatching {
+            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        }.getOrElse { if (darkTheme) DarkScheme else LightScheme }
         darkTheme -> DarkScheme
         else -> LightScheme
     }

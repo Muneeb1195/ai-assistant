@@ -40,6 +40,21 @@ class NormalizedText internal constructor(
         return original.substring(oStart, oEnd)
     }
 
+    /**
+     * Returns a sub-view of [text] from [startNorm] to [endNorm] whose index
+     * mapping still points into [original], so filler stripping never loses
+     * original casing or punctuation in extracted slots.
+     */
+    fun subRange(startNorm: Int, endNorm: Int): NormalizedText {
+        val s = startNorm.coerceIn(0, text.length)
+        val e = endNorm.coerceIn(s, text.length)
+        return NormalizedText(
+            original = original,
+            text = text.substring(s, e),
+            map = map.copyOfRange(s, e),
+        )
+    }
+
     companion object {
         fun of(raw: String): NormalizedText {
             val normalized = StringBuilder(raw.length)

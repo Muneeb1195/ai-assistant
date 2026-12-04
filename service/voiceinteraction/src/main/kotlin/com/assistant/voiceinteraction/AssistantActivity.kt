@@ -76,7 +76,12 @@ class AssistantActivity : ComponentActivity() {
                     state = state,
                     onMic = ::onMicClicked,
                     onSubmit = viewModel::submit,
-                    onDismiss = ::finish,
+                    onStop = viewModel::cancelGeneration,
+                    onSpeak = viewModel::speak,
+                    onDismiss = {
+                        viewModel.dismiss()
+                        finish()
+                    },
                 )
             }
         }
@@ -135,6 +140,10 @@ private fun intentHandlerLabel(intent: Intent): String? =
 }
 
 private fun onMicClicked() {
+        if (viewModel.state.value.listening) {
+            viewModel.stopListening()
+            return
+        }
         if (viewModel.hasMicPermission()) {
             viewModel.listen()
         } else {

@@ -32,4 +32,10 @@
         android:name="android.permission.MODIFY_AUDIO_SETTINGS"
         tools:ignore="ProtectedPermissions" />
 
+    <application>
+        <receiver
+            android:name=".ReminderReceiver"
+            android:exported="false" />
+    </application>
+
 </manifest>

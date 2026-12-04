@@ -11,13 +11,10 @@ import com.assistant.model.ToolCall
 /**
  * Tier 0: the deterministic NLU layer.
  *
- * No model, no ML, no I/O. Given an utterance it either produces a call, asks
- * for a missing slot, or declines with a domain hint so the next tier can work
- * with a small tool schema. Milliseconds per call, zero RAM.
- *
- * Everything it can handle — which is the ~70% of commands that recur daily —
- * never touches Tier 1, so no 288 MB model gets loaded to answer "set an alarm
- * for 7am".
+ * No model, no ML, no I/O. Two-pass matching:
+ * 1. Exact [NormalizedText] match (preserves literal message bodies and exact golden behavior).
+ * 2. Filler-stripped [UtterancePreprocessor.strip] match (handles conversational wrappers like
+ *    "hey can you please set an alarm for 7am for me").
  */
 class Tier0Router(
     rules: List<RoutingRule>,
@@ -31,6 +28,27 @@ class Tier0Router(
         val normalized = NormalizedText.of(utterance)
         if (normalized.isBlank()) return ResolvedIntent.Unhandled("empty utterance")
 
+        matchFirst(normalized)?.let { return it }
+
+        val stripped = UtterancePreprocessor.strip(normalized)
+        if (stripped != null) {
+            matchFirst(stripped)?.let { return it }
+        }
+
+        val probeText = stripped?.text ?: normalized.text
+        val domains = domainClassifier.classify(probeText)
+        return ResolvedIntent.Escalate(
+            reason = if (domains.isEmpty()) {
+                "no deterministic rule matched"
+            } else {
+                "no deterministic rule matched; likely domains: " +
+                    domains.joinToString { it.name.lowercase() }
+            },
+            domains = domains,
+        )
+    }
+
+    private fun matchFirst(normalized: NormalizedText): ResolvedIntent? {
         for (rule in ordered) {
             val outcome = rule.match(normalized) ?: continue
             return when (outcome) {
@@ -49,23 +67,11 @@ class Tier0Router(
                 )
             }
         }
-
-        val domains = domainClassifier.classify(normalized.text)
-        return ResolvedIntent.Escalate(
-            reason = if (domains.isEmpty()) {
-                "no deterministic rule matched"
-            } else {
-                "no deterministic rule matched; likely domains: " +
-                    domains.joinToString { it.name.lowercase() }
-            },
-            domains = domains,
-        )
+        return null
     }
 
-    /** Exposed for observability — the debug overlay shows this count. */
     fun ruleCount(): Int = ordered.size
 
-    /** Sanity check used by tests: every rule targets a tool that exists. */
     fun danglingToolIds(): List<String> =
         ordered.map { it.toolId }.distinct().filter { Catalog.byId[it] == null }.map { it.value }
 }

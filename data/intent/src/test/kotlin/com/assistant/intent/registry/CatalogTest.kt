@@ -14,7 +14,7 @@ class CatalogTest {
 
     @Test
     fun `has the full launch tool set`() {
-        assertThat(Catalog.size).isEqualTo(25)
+        assertThat(Catalog.size).isEqualTo(33)
     }
 
     @Test

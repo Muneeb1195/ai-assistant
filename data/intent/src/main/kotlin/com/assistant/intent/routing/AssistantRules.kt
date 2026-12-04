@@ -3,6 +3,7 @@ package com.assistant.intent.routing
 import com.assistant.common.Calculator
 import com.assistant.common.Clock
 import com.assistant.common.NormalizedText
+import com.assistant.common.UnitConverter
 import com.assistant.intent.slots.DurationParser
 import com.assistant.intent.slots.TimeParser
 import com.assistant.model.Arg
@@ -38,14 +39,17 @@ class AssistantRules(private val clock: Clock = Clock.SYSTEM) {
     fun all(): List<RoutingRule> = buildList {
         addAll(alarmRules())         // "set an alarm for 7am"
         addAll(timerRules())         // "set a timer for 10 minutes"
+        addAll(reminderRules())      // "remind me to buy milk at 6pm"
+        addAll(calendarRules())      // "add a calendar event dentist at 3pm"
         addAll(messageRules())       // "text mom that dinner is ready"
         addAll(callRules())          // "call the dentist"
         addAll(navigationRules())    // "take me to the airport"
-        addAll(mediaRules())         // "play some music"
-        addAll(deviceRules())        // flashlight / volume / brightness
+        addAll(mediaRules())         // "play some music" / next / previous
+        addAll(deviceRules())        // flashlight / volume / brightness / settings
         addAll(connectivityRules())  // wifi / bluetooth / airplane / dnd
+        addAll(cameraRules())        // open camera / selfie
         addAll(appRules())           // "open spotify" — generic, so lowest
-        addAll(queryRules())         // "whats the time"
+        addAll(queryRules())         // time / date / weather / convert / calc / random / search
         addAll(screenRules())        // read notifications / summarise screen
     }
 
@@ -83,6 +87,15 @@ class AssistantRules(private val clock: Clock = Clock.SYSTEM) {
         return when (Calculator.evaluate(raw)) {
             is Calculator.Result.Invalid -> null
             else -> filled("expression" to Arg.Text(raw))
+        }
+    }
+
+    private fun conversionOrNothing(n: NormalizedText, m: MatchResult): RuleOutcome? {
+        val raw = n.slice(m, 1)
+        if (raw.isBlank()) return null
+        return when (UnitConverter.convert(raw)) {
+            is UnitConverter.Result.Invalid -> null
+            is UnitConverter.Result.Converted -> filled("expression" to Arg.Text(raw))
         }
     }
 
@@ -141,7 +154,7 @@ class AssistantRules(private val clock: Clock = Clock.SYSTEM) {
     private fun alarmRules(): List<RoutingRule> = listOf(
         RoutingRule(
             id = "alarm/wake-up",
-            regex = Regex("""^wake me up\s+(?:at|for|in)\s+(.+)$"""),
+            regex = Regex("""^wake me(?: up)?\s+(?:at|for|in)\s+(.+)$"""),
             toolId = ToolId("time.alarm.set"),
             priority = 95,
             extract = { n, m -> alarmFrom(n, m, preferAm = true) },
@@ -152,6 +165,20 @@ class AssistantRules(private val clock: Clock = Clock.SYSTEM) {
             toolId = ToolId("time.alarm.set"),
             priority = 60,
             extract = { n, m -> alarmFrom(n, m, preferAm = false) },
+        ),
+        RoutingRule(
+            id = "alarm/time-first",
+            regex = Regex("""^(?:set|create|make|add)\s+(?:an?\s+)?(.+?)\s+alarm$"""),
+            toolId = ToolId("time.alarm.set"),
+            priority = 55,
+            extract = { n, m -> alarmFrom(n, m, preferAm = false) },
+        ),
+        RoutingRule(
+            id = "alarm/bare",
+            regex = Regex("""^(?:set|create|make|add)\s+(?:an?\s+)?alarm$"""),
+            toolId = ToolId("time.alarm.set"),
+            priority = 31,
+            extract = { _, _ -> incomplete(listOf("time")) },
         ),
         RoutingRule(
             id = "alarm/noun",
@@ -203,6 +230,18 @@ class AssistantRules(private val clock: Clock = Clock.SYSTEM) {
             extract = { n, m -> timerFrom(n, m) },
         ),
         RoutingRule(
+            id = "timer/duration-first",
+            regex = Regex("""^(?:(?:set|create|make|start)\s+)?(?:an?\s+)?(\d+\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?))\s+timer(?:\s+(?:for|called|named)\s+(.+))?$"""),
+            toolId = ToolId("time.timer.set"),
+            priority = 78,
+            extract = { n, m ->
+                val d = durations.parse(m.groupValues[1]) ?: return@RoutingRule null
+                val args = mutableMapOf<String, Arg>("duration" to Arg.Duration(d.millis))
+                n.slice(m, 2).takeIf { it.isNotBlank() }?.let { args["label"] = Arg.Text(it) }
+                RuleOutcome.Filled(args, 0.95f)
+            },
+        ),
+        RoutingRule(
             id = "timer/countdown",
             regex = Regex("""^count\s?down\s+(?:for\s+)?(.+)$"""),
             toolId = ToolId("time.timer.set"),
@@ -210,11 +249,98 @@ class AssistantRules(private val clock: Clock = Clock.SYSTEM) {
             extract = { n, m -> timerFrom(n, m) },
         ),
         RoutingRule(
+            id = "timer/bare",
+            regex = Regex("""^(?:set|create|make|start)\s+(?:an?\s+)?timer$"""),
+            toolId = ToolId("time.timer.set"),
+            priority = 41,
+            extract = { _, _ -> incomplete(listOf("duration")) },
+        ),
+        RoutingRule(
             id = "timer/noun",
             regex = Regex("""^timer\s+(?:for\s+)?(.+)$"""),
             toolId = ToolId("time.timer.set"),
             priority = 40,
             extract = { n, m -> timerFrom(n, m) },
+        ),
+    )
+
+    // ---- reminders & calendar --------------------------------------------
+
+    private fun reminderRules(): List<RoutingRule> = listOf(
+        RoutingRule(
+            id = "reminder/add-in",
+            regex = Regex("""^remind\s+me\s+in\s+(.+?)\s+to\s+(.+)$"""),
+            toolId = ToolId("time.reminder.add"),
+            priority = 88,
+            extract = { n, m ->
+                val dur = durations.parse(m.groupValues[1]) ?: return@RoutingRule null
+                val text = n.slice(m, 2)
+                if (text.isBlank()) return@RoutingRule incomplete(listOf("text"))
+                filled("text" to Arg.Text(text), timeArg(relativeTime(dur.millis)))
+            },
+        ),
+        RoutingRule(
+            id = "reminder/add-at",
+            regex = Regex("""^(?:remind\s+me(?:\s+to)?|(?:add|set|create)\s+(?:a\s+)?reminder(?:\s+to|\s+for)?)\s+(.+?)\s+(?:at|for)\s+(.+)$"""),
+            toolId = ToolId("time.reminder.add"),
+            priority = 87,
+            extract = { n, m ->
+                val tm = times.parseMatch(m.groupValues[2], preferAm = false) ?: return@RoutingRule null
+                val text = n.slice(m, 1)
+                if (text.isBlank()) return@RoutingRule incomplete(listOf("text"))
+                filled("text" to Arg.Text(text), timeArg(tm.point))
+            },
+        ),
+        RoutingRule(
+            id = "reminder/add-to",
+            regex = Regex("""^(?:remind\s+me\s+to|(?:add|set|create)\s+(?:a\s+)?reminder(?:\s+to|\s+for)?)\s+(.+)$"""),
+            toolId = ToolId("time.reminder.add"),
+            priority = 86,
+            extract = { n, m ->
+                val text = n.slice(m, 1)
+                if (text.isBlank()) incomplete(listOf("text"))
+                else filled("text" to Arg.Text(text), confidence = 0.92f)
+            },
+        ),
+        RoutingRule(
+            id = "reminder/add-bare",
+            regex = Regex("""^(?:add|set|create)\s+(?:a\s+)?reminder$"""),
+            toolId = ToolId("time.reminder.add"),
+            priority = 42,
+            extract = { _, _ -> incomplete(listOf("text")) },
+        ),
+        RoutingRule(
+            id = "reminder/list",
+            regex = Regex("""^(?:(?:show|read|list|check|what\s+are)\s+(?:my\s+|all\s+)?reminders|my\s+reminders)$"""),
+            toolId = ToolId("time.reminder.list"),
+            priority = 43,
+            extract = { _, _ -> noArgs(0.95f) },
+        ),
+    )
+
+    private fun calendarRules(): List<RoutingRule> = listOf(
+        RoutingRule(
+            id = "calendar/add-at",
+            regex = Regex("""^(?:add|create|schedule|put)\s+(?:an?\s+)?(?:calendar\s+)?(?:event|meeting|appointment)\s+(?:called\s+|named\s+|for\s+|titled\s+)?(.+?)\s+(?:at|for)\s+(.+)$"""),
+            toolId = ToolId("calendar.add"),
+            priority = 79,
+            extract = { n, m ->
+                val tm = times.parseMatch(m.groupValues[2], preferAm = false) ?: return@RoutingRule null
+                val title = n.slice(m, 1)
+                if (title.isBlank()) incomplete(listOf("title"))
+                else filled("title" to Arg.Text(title), timeArg(tm.point))
+            },
+        ),
+        RoutingRule(
+            id = "calendar/add",
+            regex = Regex("""^(?:add|create|schedule|put)\s+(?:an?\s+)?(?:calendar\s+)?(?:event|meeting|appointment)\s+(?:called\s+|named\s+|for\s+|titled\s+)?(.+)$"""),
+            toolId = ToolId("calendar.add"),
+            priority = 78,
+            extract = { n, m ->
+                val title = n.slice(m, 1)
+                if (title.isBlank()) incomplete(listOf("title"))
+                else filled("title" to Arg.Text(title), confidence = 0.9f)
+            },
         ),
     )
 
@@ -401,6 +527,13 @@ class AssistantRules(private val clock: Clock = Clock.SYSTEM) {
             priority = 72,
             extract = { n, m -> navFrom(n, m) },
         ),
+        RoutingRule(
+            id = "nav/route",
+            regex = Regex("""^(?:how\s+do\s+i\s+get\s+to|route\s+to|drive\s+to|walk\s+to)\s+(.+)$"""),
+            toolId = ToolId("navigation.start"),
+            priority = 71,
+            extract = { n, m -> navFrom(n, m) },
+        ),
     )
 
     private fun navFrom(n: NormalizedText, m: MatchResult): RuleOutcome {
@@ -423,6 +556,20 @@ class AssistantRules(private val clock: Clock = Clock.SYSTEM) {
     private val APP_SUFFIX = Regex("""(?:on|in|with|using)\s+(\S+)$""")
 
     private fun mediaRules(): List<RoutingRule> = listOf(
+        RoutingRule(
+            id = "media/next",
+            regex = Regex("""^(?:next\s+(?:song|track|music|video)|skip(?:\s+(?:this|the))?\s+(?:song|track)|skip)$"""),
+            toolId = ToolId("media.next"),
+            priority = 69,
+            extract = { _, _ -> noArgs(0.95f) },
+        ),
+        RoutingRule(
+            id = "media/previous",
+            regex = Regex("""^(?:previous\s+(?:song|track)|last\s+(?:song|track)|go\s+back\s+(?:a\s+)?(?:song|track))$"""),
+            toolId = ToolId("media.previous"),
+            priority = 69,
+            extract = { _, _ -> noArgs(0.95f) },
+        ),
         RoutingRule(
             id = "media/pause",
             regex = Regex("""^(?:pause|stop)\s+(?:the\s+)?(?:music|song|video|playback|audio|it)$"""),
@@ -474,6 +621,51 @@ class AssistantRules(private val clock: Clock = Clock.SYSTEM) {
     // ---- device ----------------------------------------------------------
 
     private fun deviceRules(): List<RoutingRule> = listOf(
+        RoutingRule(
+            id = "device/volume-set",
+            regex = Regex("""^(?:set\s+|put\s+|make\s+)?(?:the\s+)?(?:media\s+)?volume\s+(?:to\s+)?(\d{1,3})\s*(?:%|percent)?$"""),
+            toolId = ToolId("device.volume"),
+            priority = 62,
+            extract = { _, m ->
+                val pct = (m.groupValues[1].toDoubleOrNull() ?: 50.0).coerceIn(0.0, 100.0)
+                filled("percent" to Arg.Num(pct))
+            },
+        ),
+        RoutingRule(
+            id = "device/volume-adjust",
+            regex = Regex("""^(?:(raise|increase|boost)|(lower|decrease|reduce))\s+(?:the\s+)?(?:media\s+)?volume$"""),
+            toolId = ToolId("device.volume"),
+            priority = 60,
+            extract = { _, m -> volumeArg(if (m.groupValues[1].isNotEmpty()) "up" else "down") },
+        ),
+        RoutingRule(
+            id = "device/brightness-adjust",
+            regex = Regex("""^(?:(raise|increase|turn\s+up)|(lower|decrease|turn\s+down))\s+(?:the\s+)?(?:screen\s+)?brightness$"""),
+            toolId = ToolId("device.brightness"),
+            priority = 60,
+            extract = { _, m ->
+                filled("direction" to Arg.Text(if (m.groupValues[1].isNotEmpty()) "up" else "down"))
+            },
+        ),
+        RoutingRule(
+            id = "device/brightness-extreme",
+            regex = Regex("""^(?:(max|maximum|full)|(min|minimum|lowest))\s+(?:screen\s+)?brightness$"""),
+            toolId = ToolId("device.brightness"),
+            priority = 60,
+            extract = { _, m ->
+                filled("percent" to Arg.Num(if (m.groupValues[1].isNotEmpty()) 100.0 else 10.0))
+            },
+        ),
+        RoutingRule(
+            id = "settings/open",
+            regex = Regex("""^open\s+(?:the\s+)?(?:(battery|storage|sound|audio|display|screen|apps|applications|security|privacy|location|network|wifi|bluetooth)\s+)?settings$"""),
+            toolId = ToolId("settings.open"),
+            priority = 55,
+            extract = { _, m ->
+                val section = m.groupValues[1].takeIf { it.isNotBlank() }
+                if (section != null) filled("section" to Arg.Text(section)) else noArgs(0.95f)
+            },
+        ),
         RoutingRule(
             id = "device/volume-noun-first",
             regex = Regex("""^(?:volume|sound)\s+(up|down)$"""),
@@ -614,6 +806,23 @@ class AssistantRules(private val clock: Clock = Clock.SYSTEM) {
                 ),
             )
 
+    private fun cameraRules(): List<RoutingRule> = listOf(
+        RoutingRule(
+            id = "camera/open",
+            regex = Regex("""^(?:open\s+(?:the\s+)?camera|take\s+a\s+(photo|picture|pic|selfie)|(?:record|shoot)\s+a\s+(video))$"""),
+            toolId = ToolId("camera.open"),
+            priority = 56,
+            extract = { _, m ->
+                val mode = when {
+                    m.groupValues[1] == "selfie" -> "selfie"
+                    m.groupValues[2].isNotEmpty() -> "video"
+                    else -> "photo"
+                }
+                filled("mode" to Arg.Text(mode))
+            },
+        ),
+    )
+
     /**
      * Builds the standard surface forms for an on/off system setting.
      * Generated rather than hand-written because getting these subtly
@@ -727,6 +936,91 @@ class AssistantRules(private val clock: Clock = Clock.SYSTEM) {
             toolId = ToolId("query.battery"),
             priority = 36,
             extract = { _, _ -> noArgs(0.95f) },
+        ),
+        RoutingRule(
+            id = "query/battery-how-much",
+            regex = Regex("""^how\s+much\s+battery(?:\s+(?:do\s+i\s+have(?:\s+left)?|is\s+left|remains?))?$"""),
+            toolId = ToolId("query.battery"),
+            priority = 36,
+            extract = { _, _ -> noArgs(0.95f) },
+        ),
+        RoutingRule(
+            id = "query/convert-verb",
+            regex = Regex("""^convert\s+(.+)$"""),
+            toolId = ToolId("query.convert"),
+            priority = 42,
+            extract = { n, m -> conversionOrNothing(n, m) },
+        ),
+        RoutingRule(
+            id = "query/random-coin",
+            regex = Regex("""^(?:flip|toss)\s+a\s+coin$"""),
+            toolId = ToolId("query.random"),
+            priority = 41,
+            extract = { _, _ -> filled("kind" to Arg.Text("coin")) },
+        ),
+        RoutingRule(
+            id = "query/random-dice",
+            regex = Regex("""^roll\s+(?:a\s+)?(?:die|dice|d(\d+))$"""),
+            toolId = ToolId("query.random"),
+            priority = 41,
+            extract = { _, m ->
+                val sides = m.groupValues[1].toDoubleOrNull() ?: 6.0
+                filled("kind" to Arg.Text("dice"), "max" to Arg.Num(sides))
+            },
+        ),
+        RoutingRule(
+            id = "query/random-number",
+            regex = Regex("""^(?:(?:pick|give\s+me)\s+a\s+)?random\s+number(?:\s+(?:between|from)\s+(\d+)\s+(?:and|to)\s+(\d+))?$"""),
+            toolId = ToolId("query.random"),
+            priority = 41,
+            extract = { _, m ->
+                val min = m.groupValues[1].toDoubleOrNull() ?: 1.0
+                val max = m.groupValues[2].toDoubleOrNull() ?: 100.0
+                filled("kind" to Arg.Text("number"), "min" to Arg.Num(min), "max" to Arg.Num(max))
+            },
+        ),
+        RoutingRule(
+            id = "query/convert-what",
+            regex = Regex("""^(?:what(?:'s|s| is)?|how\s+much\s+is)\s+(.+)$"""),
+            toolId = ToolId("query.convert"),
+            priority = 31,
+            extract = { n, m -> conversionOrNothing(n, m) },
+        ),
+        RoutingRule(
+            id = "query/convert-bare",
+            regex = Regex("""^(.+)$"""),
+            toolId = ToolId("query.convert"),
+            priority = 8,
+            extract = { n, _ ->
+                val raw = n.original.trim()
+                when (UnitConverter.convert(raw)) {
+                    is UnitConverter.Result.Converted -> filled("expression" to Arg.Text(raw), confidence = 0.9f)
+                    is UnitConverter.Result.Invalid -> null
+                }
+            },
+        ),
+        RoutingRule(
+            id = "query/calculate-bare",
+            regex = Regex("""^(.+)$"""),
+            toolId = ToolId("query.calculate"),
+            priority = 7,
+            extract = { n, _ ->
+                val raw = n.original.trim()
+                val hasOp = raw.any { it in "+-*/×÷" } ||
+                    Regex("""\b(?:plus|minus|times|multiplied|divided)\b""", RegexOption.IGNORE_CASE).containsMatchIn(raw)
+                if (!hasOp) null
+                else when (Calculator.evaluate(raw)) {
+                    is Calculator.Result.Invalid -> null
+                    else -> filled("expression" to Arg.Text(raw), confidence = 0.9f)
+                }
+            },
+        ),
+        RoutingRule(
+            id = "query/weather-natural",
+            regex = Regex("""^(?:is\s+it\s+(?:raining|snowing|cold|hot|warm|sunny|cloudy)|how\s+(?:hot|cold|warm)\s+is\s+it|what(?:'s|s|\s+is)\s+the\s+temperature)(?:\s+(?:outside|right\s+now|now|today))?(?:\s+in\s+(.+))?$"""),
+            toolId = ToolId("query.weather"),
+            priority = 34,
+            extract = { n, m -> placeOrNothing(n, m) },
         ),
         RoutingRule(
             id = "query/battery-bare",

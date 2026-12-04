@@ -26,6 +26,7 @@ class SpeechOutput(
     // binder thread and could in principle run before this constructor finishes,
     // so every field it touches has to already exist.
     private var engineReady = false
+    private var speechRate = 1.0f
 
     /** Guards against utterance-id reuse if speak() is called rapidly. */
     private var utteranceCounter = 0
@@ -34,10 +35,18 @@ class SpeechOutput(
 
     val ready: Boolean get() = engineReady
 
+    fun setSpeechRate(rate: Float) {
+        speechRate = rate.coerceIn(0.6f, 1.8f)
+        if (engineReady) {
+            engine?.setSpeechRate(speechRate)
+        }
+    }
+
     private fun onInit(status: Int) {
         engineReady = status == TextToSpeech.SUCCESS
         if (engineReady) {
             pickVoice()
+            engine?.setSpeechRate(speechRate)
         }
         Timber.tag(TAG).i("init status=%d ready=%s", status, engineReady)
         onReady(engineReady)
@@ -77,17 +86,22 @@ class SpeechOutput(
     }
 
     fun speak(text: String) {
-        // Cleaned for the ear only: the transcript keeps the original text
-        // (markdown renders fine on screen), but the engine reads literally,
-        // so symbols never reach it. An all-symbols reply speaks nothing
-        // rather than reading punctuation aloud.
+        enqueue(text, TextToSpeech.QUEUE_FLUSH)
+    }
+
+    /** Appends a streamed sentence to the TTS queue without cutting off the current sentence. */
+    fun speakAppend(text: String) {
+        enqueue(text, TextToSpeech.QUEUE_ADD)
+    }
+
+    private fun enqueue(text: String, queueMode: Int) {
         val message = SpeechFormatter.spoken(text)
         if (message.isEmpty() || !engineReady) return
         val engine = engine ?: return
         utteranceCounter++
         val result = engine.speak(
             message,
-            TextToSpeech.QUEUE_FLUSH,
+            queueMode,
             null,
             "assistant-$utteranceCounter",
         )
