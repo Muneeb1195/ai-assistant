@@ -52,6 +52,7 @@ data class AssistantSettings(
     val allowOnlineVoices: Boolean = true,
     val showDeveloperTraces: Boolean = false,
     val prewarmModelOnLaunch: Boolean = false,
+    val hasPromptedPermissions: Boolean = false,
 ) {
     fun toRemoteApiConfig(): RemoteApiConfig = RemoteApiConfig(
         preset = remotePreset,
@@ -90,6 +91,7 @@ class AiSettingsStore(context: Context) {
             allowOnlineVoices = prefs[KEY_ALLOW_ONLINE_VOICES] ?: true,
             showDeveloperTraces = prefs[KEY_DEV_TRACES] ?: false,
             prewarmModelOnLaunch = prefs[KEY_PREWARM] ?: false,
+            hasPromptedPermissions = prefs[KEY_PROMPTED_PERMISSIONS] ?: false,
         )
     }
 
@@ -151,6 +153,10 @@ class AiSettingsStore(context: Context) {
         dataStore.edit { it[KEY_PREWARM] = enabled }
     }
 
+    suspend fun setHasPromptedPermissions(prompted: Boolean) {
+        dataStore.edit { it[KEY_PROMPTED_PERMISSIONS] = prompted }
+    }
+
     private companion object {
         val KEY_PROVIDER = stringPreferencesKey("ai_provider")
         val KEY_LOCAL_MODEL_PATH = stringPreferencesKey("local_model_path")
@@ -165,5 +171,6 @@ class AiSettingsStore(context: Context) {
         val KEY_ALLOW_ONLINE_VOICES = booleanPreferencesKey("allow_online_voices")
         val KEY_DEV_TRACES = booleanPreferencesKey("show_developer_traces")
         val KEY_PREWARM = booleanPreferencesKey("prewarm_model_on_launch")
+        val KEY_PROMPTED_PERMISSIONS = booleanPreferencesKey("has_prompted_permissions")
     }
 }

@@ -319,6 +319,17 @@ class IntentToolExecutor(
         val text = call.text("text")
             ?: return ToolOutcome.Failed("time.reminder.add", "What should I remind you about?")
         val timePoint = call.timeArg()
+        if (timePoint != null && androidx.core.content.ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return ToolOutcome.PermissionRequired(
+                "time.reminder.add",
+                android.Manifest.permission.POST_NOTIFICATIONS,
+                "Allow notifications so I can alert you for this reminder",
+            )
+        }
         val triggerMs = timePoint?.let { toEpochMillis(it) }
         val timeLabel = timePoint?.friendly()
         val item = withContext(Dispatchers.IO) {
@@ -613,7 +624,11 @@ class IntentToolExecutor(
                 android.Manifest.permission.ACCESS_COARSE_LOCATION,
             ) != android.content.pm.PackageManager.PERMISSION_GRANTED
         ) {
-            return ToolOutcome.Failed("query.weather", "Weather needs location permission")
+            return ToolOutcome.PermissionRequired(
+                "query.weather",
+                android.Manifest.permission.ACCESS_COARSE_LOCATION,
+                "Allow location access to check local weather",
+            )
         }
         val location = withContext(Dispatchers.IO) { lastLocation() }
             ?: return ToolOutcome.Failed("query.weather", "No location fix yet")

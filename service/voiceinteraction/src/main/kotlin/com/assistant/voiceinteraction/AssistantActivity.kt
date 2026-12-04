@@ -37,15 +37,30 @@ class AssistantActivity : ComponentActivity() {
 
     private val viewModel: AssistantSessionViewModel by viewModels()
 
+    private var lastPermissionRetryUtterance: String? = null
+    private var lastRequestedPermission: String? = null
+
     private val micPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) {
                 viewModel.listen()
             } else {
-                // Not fatal: the typed field drives the same pipeline. This is
-                // exactly why the field is always visible rather than hidden
-                // behind "speech failed".
                 Timber.tag(TAG).i("microphone denied — typed input still works")
+            }
+        }
+
+    private val toolPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val retry = lastPermissionRetryUtterance
+            val perm = lastRequestedPermission
+            lastPermissionRetryUtterance = null
+            lastRequestedPermission = null
+            viewModel.consumePendingPermission(granted = granted, retryUtterance = retry)
+            if (!granted && perm != null && !shouldShowRequestPermissionRationale(perm)) {
+                startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                        .setData(Uri.fromParts("package", packageName, null)),
+                )
             }
         }
 
@@ -70,6 +85,15 @@ class AssistantActivity : ComponentActivity() {
                 val pending = state.pendingIntent
                 LaunchedEffect(pending?.id) {
                     if (pending != null) launchDelegated(pending.intent)
+                }
+
+                val permReq = state.pendingPermission
+                LaunchedEffect(permReq?.id) {
+                    if (permReq != null) {
+                        lastRequestedPermission = permReq.permission
+                        lastPermissionRetryUtterance = permReq.retryUtterance
+                        toolPermission.launch(permReq.permission)
+                    }
                 }
 
                 AssistantSessionScreen(

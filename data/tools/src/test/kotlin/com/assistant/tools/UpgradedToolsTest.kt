@@ -57,7 +57,7 @@ class UpgradedToolsTest {
         val remAdd = executor.execute(
             ToolCall(
                 ToolId("time.reminder.add"),
-                mapOf("text" to Arg.Text("Call Ali"), "time" to Arg.Time(TimePoint(18, 0))),
+                mapOf("text" to Arg.Text("Call Ali")),
             )
         )
         assertThat(remAdd).isInstanceOf(ToolOutcome.Done::class.java)

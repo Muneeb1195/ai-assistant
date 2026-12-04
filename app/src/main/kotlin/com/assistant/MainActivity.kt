@@ -3,6 +3,8 @@ package com.assistant
 import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -10,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -29,9 +32,34 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
 
+    private var lastPermissionRetryUtterance: String? = null
+    private var lastRequestedPermission: String? = null
+    private var requestedInitialPermissions = false
+
+    private val initialPermissions =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            viewModel.markInitialPermissionsPrompted()
+        }
+
     private val micPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) viewModel.toggleMic()
+            if (granted) {
+                viewModel.toggleMic()
+            } else if (!shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+                openAppSettings()
+            }
+        }
+
+    private val toolPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val retry = lastPermissionRetryUtterance
+            val perm = lastRequestedPermission
+            lastPermissionRetryUtterance = null
+            lastRequestedPermission = null
+            viewModel.consumePendingPermission(granted = granted, retryUtterance = retry)
+            if (!granted && perm != null && !shouldShowRequestPermissionRationale(perm)) {
+                openAppSettings()
+            }
         }
 
     private val modelFilePicker =
@@ -50,6 +78,29 @@ class MainActivity : ComponentActivity() {
                 val pending = state.pendingIntent
                 LaunchedEffect(pending?.id) {
                     if (pending != null) launchDelegated(pending.intent)
+                }
+
+                val permReq = state.pendingPermission
+                LaunchedEffect(permReq?.id) {
+                    if (permReq != null) {
+                        lastRequestedPermission = permReq.permission
+                        lastPermissionRetryUtterance = permReq.retryUtterance
+                        toolPermission.launch(permReq.permission)
+                    }
+                }
+
+                LaunchedEffect(state.settings.hasPromptedPermissions) {
+                    if (!state.settings.hasPromptedPermissions && !requestedInitialPermissions) {
+                        requestedInitialPermissions = true
+                        val missing = CORE_PERMISSIONS.filter {
+                            ContextCompat.checkSelfPermission(this@MainActivity, it) != PackageManager.PERMISSION_GRANTED
+                        }
+                        if (missing.isNotEmpty()) {
+                            initialPermissions.launch(missing.toTypedArray())
+                        } else {
+                            viewModel.markInitialPermissionsPrompted()
+                        }
+                    }
                 }
 
                 AnimatedContent(
@@ -161,7 +212,20 @@ class MainActivity : ComponentActivity() {
         startActivity(Intent(this, com.assistant.voiceinteraction.AssistantActivity::class.java))
     }
 
+    private fun openAppSettings() {
+        startActivity(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                .setData(Uri.fromParts("package", packageName, null)),
+        )
+    }
+
     private companion object {
         const val TAG = "MainActivity"
+        val CORE_PERMISSIONS = arrayOf(
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+            Manifest.permission.READ_CONTACTS,
+            Manifest.permission.POST_NOTIFICATIONS,
+        )
     }
 }

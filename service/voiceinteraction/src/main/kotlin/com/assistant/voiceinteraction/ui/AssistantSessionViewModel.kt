@@ -57,6 +57,12 @@ data class PendingIntentLaunch(
     val id: Long,
 )
 
+data class PendingPermissionRequest(
+    val permission: String,
+    val retryUtterance: String,
+    val id: Long,
+)
+
 data class AssistantUiState(
     val status: AssistantStatus = AssistantStatus.Idle,
     val partial: String = "",
@@ -71,6 +77,7 @@ data class AssistantUiState(
     val activeEngineLabel: String = "Fast Offline",
     val showDeveloperTraces: Boolean = false,
     val pendingIntent: PendingIntentLaunch? = null,
+    val pendingPermission: PendingPermissionRequest? = null,
 ) {
     val lastReply: String? get() = exchanges.lastOrNull()?.reply
 }
@@ -92,6 +99,7 @@ class AssistantSessionViewModel(application: Application) : AndroidViewModel(app
     val state: StateFlow<AssistantUiState> = _state.asStateFlow()
 
     private var nextIntentId = 0L
+    private var nextPermissionId = 0L
     private var nextExchangeId = 1L
     private var activeTurnJob: Job? = null
 
@@ -361,7 +369,7 @@ class AssistantSessionViewModel(application: Application) : AndroidViewModel(app
     }
 
     private fun exchangeFor(id: Long, utterance: String, result: CommandResult): Exchange {
-        _state.value = _state.value.copy(pendingIntent = null)
+        _state.value = _state.value.copy(pendingIntent = null, pendingPermission = null)
 
         return when (result) {
             is CommandResult.Handled -> {
@@ -370,6 +378,15 @@ class AssistantSessionViewModel(application: Application) : AndroidViewModel(app
                         pendingIntent = PendingIntentLaunch(
                             intent = delegate.intent,
                             id = nextIntentId++,
+                        ),
+                    )
+                }
+                (result.outcome as? ToolOutcome.PermissionRequired)?.let { req ->
+                    _state.value = _state.value.copy(
+                        pendingPermission = PendingPermissionRequest(
+                            permission = req.permission,
+                            retryUtterance = utterance,
+                            id = nextPermissionId++,
                         ),
                     )
                 }
@@ -450,6 +467,13 @@ class AssistantSessionViewModel(application: Application) : AndroidViewModel(app
 
     fun consumePendingIntent() {
         _state.value = _state.value.copy(pendingIntent = null)
+    }
+
+    fun consumePendingPermission(granted: Boolean, retryUtterance: String?) {
+        _state.value = _state.value.copy(pendingPermission = null)
+        if (granted && !retryUtterance.isNullOrBlank()) {
+            submit(retryUtterance)
+        }
     }
 
     fun reportLaunchFailure(what: String) {

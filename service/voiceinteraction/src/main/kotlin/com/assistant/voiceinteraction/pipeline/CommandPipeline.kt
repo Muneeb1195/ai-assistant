@@ -241,6 +241,7 @@ class CommandPipeline(
     private fun spoken(call: ToolCall, outcome: ToolOutcome): String = when (outcome) {
         is ToolOutcome.Done -> outcome.message
         is ToolOutcome.Delegate -> outcome.message
+        is ToolOutcome.PermissionRequired -> outcome.message
         is ToolOutcome.Failed -> "I couldn't do that — ${outcome.reason}"
         is ToolOutcome.NotImplemented -> "I can't do that yet — ${outcome.reason}"
     }

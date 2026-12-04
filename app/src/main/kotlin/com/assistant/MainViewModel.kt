@@ -41,6 +41,7 @@ import com.assistant.voiceinteraction.speech.VoiceOption
 import com.assistant.voiceinteraction.ui.AssistantStatus
 import com.assistant.voiceinteraction.ui.Exchange
 import com.assistant.voiceinteraction.ui.OutcomeKind
+import com.assistant.voiceinteraction.ui.PendingPermissionRequest
 import com.assistant.voiceinteraction.ui.ToolCardMapper
 import java.io.File
 import java.util.UUID
@@ -93,6 +94,7 @@ data class MainUiState(
     val benchBusy: Boolean = false,
     val benchResult: String = "",
     val pendingIntent: PendingIntentLaunch? = null,
+    val pendingPermission: PendingPermissionRequest? = null,
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -111,6 +113,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     private var nextIntentId = 0L
+    private var nextPermissionId = 0L
     private var nextExchangeId = 1L
     private var activeTurnJob: Job? = null
     private var transferJob: Job? = null
@@ -565,6 +568,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.value = _state.value.copy(pendingIntent = null)
     }
 
+    fun consumePendingPermission(granted: Boolean, retryUtterance: String?) {
+        _state.value = _state.value.copy(pendingPermission = null)
+        if (granted && !retryUtterance.isNullOrBlank()) {
+            submit(retryUtterance)
+        }
+    }
+
+    fun markInitialPermissionsPrompted() {
+        viewModelScope.launch { settingsStore.setHasPromptedPermissions(true) }
+    }
+
     private fun replaceExchange(id: Long, transform: (Exchange) -> Exchange) {
         val current = _state.value.exchanges
         val idx = current.indexOfLast { it.id == id }
@@ -592,12 +606,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun exchangeFor(id: Long, utterance: String, result: CommandResult): Exchange {
-        _state.value = _state.value.copy(pendingIntent = null)
+        _state.value = _state.value.copy(pendingIntent = null, pendingPermission = null)
         return when (result) {
             is CommandResult.Handled -> {
                 (result.outcome as? ToolOutcome.Delegate)?.let { delegate ->
                     _state.value = _state.value.copy(
                         pendingIntent = PendingIntentLaunch(delegate.intent, nextIntentId++),
+                    )
+                }
+                (result.outcome as? ToolOutcome.PermissionRequired)?.let { req ->
+                    _state.value = _state.value.copy(
+                        pendingPermission = PendingPermissionRequest(
+                            permission = req.permission,
+                            retryUtterance = utterance,
+                            id = nextPermissionId++,
+                        ),
                     )
                 }
                 val tool = Catalog.byId[result.intent.call.toolId]

@@ -39,6 +39,13 @@ sealed interface ToolOutcome {
         val reason: String,
     ) : ToolOutcome
 
+    /** Missing a runtime permission; the surface should request [permission] and retry. */
+    data class PermissionRequired(
+        override val toolId: String,
+        val permission: String,
+        val message: String,
+    ) : ToolOutcome
+
     /** Reached the tool and could not complete — usually a missing app. */
     data class Failed(
         override val toolId: String,

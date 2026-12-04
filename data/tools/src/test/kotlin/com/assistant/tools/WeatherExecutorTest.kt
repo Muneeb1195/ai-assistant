@@ -30,12 +30,14 @@ class WeatherExecutorTest {
     )
 
     @Test
-    fun `weather without location permission fails honestly`() = runTest {
+    fun `weather without location permission requests location permission`() = runTest {
         // Robolectric grants no runtime permissions, so this is the
-        // no-permission path: an honest failure, and no network call.
+        // no-permission path: requests ACCESS_COARSE_LOCATION instead of failing silently.
         val outcome = executor().execute(ToolCall(ToolId("query.weather")))
-        assertThat(outcome).isInstanceOf(ToolOutcome.Failed::class.java)
-        assertThat((outcome as ToolOutcome.Failed).reason).contains("location permission")
+        assertThat(outcome).isInstanceOf(ToolOutcome.PermissionRequired::class.java)
+        val req = outcome as ToolOutcome.PermissionRequired
+        assertThat(req.permission).isEqualTo(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        assertThat(req.message).contains("location")
     }
 
     @Test
