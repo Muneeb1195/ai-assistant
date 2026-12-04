@@ -7,9 +7,9 @@ internal object VoicePicker {
 
     fun preferredLocales(device: Locale): List<Locale> = listOf(
         device,
-        Locale("en", "PK"),
-        Locale("en", "IN"),
-        Locale("en", "GB"),
+        Locale.forLanguageTag("en-PK"),
+        Locale.forLanguageTag("en-IN"),
+        Locale.forLanguageTag("en-GB"),
         Locale.US,
     ).distinct()
 

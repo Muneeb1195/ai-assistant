@@ -44,8 +44,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.assistant.designsystem.components.AssistantActionCard
@@ -54,6 +52,7 @@ import com.assistant.designsystem.components.ExpressivePromptBar
 import com.assistant.designsystem.components.GeminiSparkleOrb
 import com.assistant.designsystem.components.MarkdownText
 import com.assistant.designsystem.components.geminiGlowBorder
+import com.assistant.designsystem.components.rememberCopyToClipboard
 import com.assistant.designsystem.icons.AssistantIcons
 import com.assistant.designsystem.theme.AssistantTheme
 
@@ -324,7 +323,7 @@ fun ExchangeItem(
     onSelectSuggestion: (String) -> Unit,
     onSpeak: (String) -> Unit,
 ) {
-    val clipboard = LocalClipboardManager.current
+    val copyText = rememberCopyToClipboard()
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -392,7 +391,7 @@ fun ExchangeItem(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         IconButton(
-                            onClick = { clipboard.setText(AnnotatedString(exchange.reply)) },
+                            onClick = { copyText(exchange.reply) },
                             modifier = Modifier.size(32.dp),
                         ) {
                             Icon(

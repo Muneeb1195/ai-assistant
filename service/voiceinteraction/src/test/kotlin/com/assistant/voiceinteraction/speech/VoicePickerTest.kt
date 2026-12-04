@@ -30,9 +30,9 @@ class VoicePickerTest {
         // voice would rightly win instead — that is the next test's case.)
         val voices = setOf(
             voice("en-us-x-tpc-local", Locale.US, quality = 500),
-            voice("en-pk-x-tpc-local", Locale("en", "PK"), quality = 300),
+            voice("en-pk-x-tpc-local", Locale.forLanguageTag("en-PK"), quality = 300),
         )
-        val device = Locale("en", "PK")
+        val device = Locale.forLanguageTag("en-PK")
         assertThat(VoicePicker.selectVoice(voices, VoicePicker.preferredLocales(device))?.name)
             .isEqualTo("en-pk-x-tpc-local")
     }
@@ -45,10 +45,10 @@ class VoicePickerTest {
         // would never be exercised — that version of this test was vacuous
         // (mutation M1 proved it).
         val voices = setOf(
-            voice("en-pk-x-tpc-network", Locale("en", "PK"), quality = 500, network = true),
+            voice("en-pk-x-tpc-network", Locale.forLanguageTag("en-PK"), quality = 500, network = true),
             voice("en-us-x-tpc-local", Locale.US, quality = 300),
         )
-        val device = Locale("en", "PK")
+        val device = Locale.forLanguageTag("en-PK")
         assertThat(VoicePicker.selectVoice(voices, VoicePicker.preferredLocales(device))?.name)
             .isEqualTo("en-us-x-tpc-local")
     }
@@ -56,8 +56,8 @@ class VoicePickerTest {
     @Test
     fun `highest quality wins inside one locale`() {
         val voices = setOf(
-            voice("en-pk-low", Locale("en", "PK"), quality = 200),
-            voice("en-pk-high", Locale("en", "PK"), quality = 400),
+            voice("en-pk-low", Locale.forLanguageTag("en-PK"), quality = 200),
+            voice("en-pk-high", Locale.forLanguageTag("en-PK"), quality = 400),
         )
         assertThat(VoicePicker.selectVoice(voices, VoicePicker.preferredLocales(Locale.US))?.name)
             .isEqualTo("en-pk-high")
@@ -76,8 +76,8 @@ class VoicePickerTest {
 
     @Test
     fun `device locale comes first in the preference order`() {
-        val order = VoicePicker.preferredLocales(Locale("en", "GB"))
-        assertThat(order.first()).isEqualTo(Locale("en", "GB"))
-        assertThat(order).contains(Locale("en", "PK"))
+        val order = VoicePicker.preferredLocales(Locale.forLanguageTag("en-GB"))
+        assertThat(order.first()).isEqualTo(Locale.forLanguageTag("en-GB"))
+        assertThat(order).contains(Locale.forLanguageTag("en-PK"))
     }
 }

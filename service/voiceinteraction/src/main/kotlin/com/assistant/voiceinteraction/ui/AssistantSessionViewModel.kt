@@ -15,13 +15,11 @@ import com.assistant.tools.ToolOutcome
 import com.assistant.voiceinteraction.AssistantRuntime
 import com.assistant.voiceinteraction.pipeline.CommandPipeline
 import com.assistant.voiceinteraction.pipeline.CommandResult
-import com.assistant.voiceinteraction.pipeline.PipelineEvent
+import com.assistant.voiceinteraction.pipeline.StreamingTurnRunner
 import com.assistant.voiceinteraction.speech.NameMatcher
-import com.assistant.voiceinteraction.speech.SentenceChunker
 import com.assistant.voiceinteraction.speech.SpeechError
 import com.assistant.voiceinteraction.speech.SpeechInput
 import com.assistant.voiceinteraction.speech.SpeechOutput
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -262,58 +260,26 @@ class AssistantSessionViewModel(application: Application) : AndroidViewModel(app
         )
 
         activeTurnJob = viewModelScope.launch {
-            val chunker = SentenceChunker()
-            var streamedAnySpeech = false
-            try {
-                pipeline.handleStream(spoken).collect { event ->
-                    when (event) {
-                        is PipelineEvent.AiLoading -> {
-                            _state.value = _state.value.copy(loadingNotice = event.message)
-                        }
-
-                        is PipelineEvent.ChatDelta -> {
-                            replaceExchange(exchangeId) { ex ->
-                                ex.copy(
-                                    reply = event.accumulated,
-                                    outcomeKind = OutcomeKind.Chat,
-                                    tier = RoutingTier.CHAT_MODEL,
-                                    isStreaming = true,
-                                )
-                            }
-                            _state.value = _state.value.copy(
-                                status = AssistantStatus.Replying,
-                                loadingNotice = null,
-                            )
-                            if (autoSpeakReplies) {
-                                chunker.push(event.chunk).forEach { sentence ->
-                                    speechOutput.speakAppend(sentence)
-                                    streamedAnySpeech = true
-                                }
-                            }
-                        }
-
-                        is PipelineEvent.Finished -> {
-                            val finalExchange = exchangeFor(exchangeId, spoken, event.result)
-                            replaceExchange(exchangeId) { finalExchange }
-                            _state.value = _state.value.copy(
-                                status = AssistantStatus.Idle,
-                                loadingNotice = null,
-                                pendingPrompt = (event.result as? CommandResult.NeedsInput)?.prompt,
-                            )
-                            if (autoSpeakReplies) {
-                                if (streamedAnySpeech) {
-                                    chunker.flush()?.let { speechOutput.speakAppend(it) }
-                                } else if (finalExchange.reply.isNotBlank()) {
-                                    speechOutput.speak(finalExchange.reply)
-                                }
-                            }
-                        }
-                    }
-                }
-            } catch (e: CancellationException) {
-                replaceExchange(exchangeId) { it.copy(isStreaming = false) }
-                throw e
-            }
+            StreamingTurnRunner.run(
+                pipeline = pipeline,
+                speechOutput = speechOutput,
+                utterance = spoken,
+                exchangeId = exchangeId,
+                autoSpeak = autoSpeakReplies,
+                onLoading = { msg -> _state.value = _state.value.copy(loadingNotice = msg) },
+                onReplaceExchange = ::replaceExchange,
+                onReplying = {
+                    _state.value = _state.value.copy(status = AssistantStatus.Replying, loadingNotice = null)
+                },
+                buildFinalExchange = ::exchangeFor,
+                onFinished = { result, _ ->
+                    _state.value = _state.value.copy(
+                        status = AssistantStatus.Idle,
+                        loadingNotice = null,
+                        pendingPrompt = (result as? CommandResult.NeedsInput)?.prompt,
+                    )
+                },
+            )
         }
     }
 

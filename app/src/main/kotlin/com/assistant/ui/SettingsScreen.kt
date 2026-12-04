@@ -130,6 +130,7 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.primary,
                         )
                     }
+                    @Suppress("DEPRECATION")
                     Slider(
                         value = state.settings.speechRate,
                         onValueChange = onSpeechRateChange,

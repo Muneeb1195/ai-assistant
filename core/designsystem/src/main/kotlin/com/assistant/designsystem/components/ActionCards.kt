@@ -22,8 +22,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.assistant.designsystem.icons.AssistantIcons
@@ -47,7 +45,7 @@ fun AssistantActionCard(
     card: ToolCardModel,
     modifier: Modifier = Modifier,
 ) {
-    val clipboard = LocalClipboardManager.current
+    val copyText = rememberCopyToClipboard()
     val (icon, containerColor, iconBg, iconTint) = when (card.kind) {
         ActionCardKind.TIME -> Quad(
             AssistantIcons.Alarm,
@@ -131,7 +129,7 @@ fun AssistantActionCard(
                 }
             }
             if (!card.copyableText.isNullOrBlank()) {
-                IconButton(onClick = { clipboard.setText(AnnotatedString(card.copyableText)) }) {
+                IconButton(onClick = { copyText(card.copyableText) }) {
                     Icon(
                         AssistantIcons.Copy,
                         contentDescription = "Copy result",
