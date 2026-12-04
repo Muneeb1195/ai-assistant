@@ -21,7 +21,7 @@ data class VoiceOption(
 class SpeechOutput(
     private val context: Context,
     private val onReady: (Boolean) -> Unit = {},
-) {
+) : SpeechOutputPort {
     private var engineReady = false
     private var speechRate = 1.0f
     private var preferredVoiceName: String? = null
@@ -30,16 +30,16 @@ class SpeechOutput(
 
     private var engine: TextToSpeech? = TextToSpeech(context, ::onInit)
 
-    val ready: Boolean get() = engineReady
+    override val ready: Boolean get() = engineReady
 
-    fun setSpeechRate(rate: Float) {
+    override fun setSpeechRate(rate: Float) {
         speechRate = rate.coerceIn(0.6f, 1.8f)
         if (engineReady) {
             engine?.setSpeechRate(speechRate)
         }
     }
 
-    fun applyVoicePreference(voiceName: String?, allowOnline: Boolean) {
+    override fun applyVoicePreference(voiceName: String?, allowOnline: Boolean) {
         preferredVoiceName = voiceName?.takeIf { it.isNotBlank() }
         allowOnlineVoices = allowOnline
         if (engineReady) {
@@ -47,7 +47,7 @@ class SpeechOutput(
         }
     }
 
-    fun availableVoices(): List<VoiceOption> {
+    override fun availableVoices(): List<VoiceOption> {
         val e = engine ?: return emptyList()
         if (!engineReady) return emptyList()
         val deviceLang = SpeechInput.defaultRecognizerLocale(context).language
@@ -78,7 +78,7 @@ class SpeechOutput(
             }
     }
 
-    fun previewVoice(voiceName: String?) {
+    override fun previewVoice(voiceName: String?) {
         applyVoicePreference(voiceName, allowOnlineVoices)
         speak("Hi! This is how I sound when reading your answers aloud.")
     }
@@ -124,11 +124,11 @@ class SpeechOutput(
         Timber.tag(TAG).i("picked voice %s (%s, net=%s)", picked.name, picked.locale.toLanguageTag(), picked.isNetworkConnectionRequired)
     }
 
-    fun speak(text: String) {
+    override fun speak(text: String) {
         enqueue(text, TextToSpeech.QUEUE_FLUSH)
     }
 
-    fun speakAppend(text: String) {
+    override fun speakAppend(text: String) {
         enqueue(text, TextToSpeech.QUEUE_ADD)
     }
 
@@ -148,11 +148,11 @@ class SpeechOutput(
         }
     }
 
-    fun stop() {
+    override fun stop() {
         engine?.stop()
     }
 
-    fun release() {
+    override fun release() {
         engine?.shutdown()
         engine = null
         engineReady = false

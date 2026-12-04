@@ -1,10 +1,8 @@
 package com.assistant
 
 import android.Manifest
-import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -27,7 +25,7 @@ import com.assistant.designsystem.theme.AssistantTheme
 import com.assistant.ui.MainScreen
 import com.assistant.ui.ModelsScreen
 import com.assistant.ui.SettingsScreen
-import timber.log.Timber
+import com.assistant.voiceinteraction.ui.AssistantActivityDelegate
 
 class MainActivity : ComponentActivity() {
 
@@ -48,7 +46,7 @@ class MainActivity : ComponentActivity() {
             if (granted) {
                 viewModel.toggleMic()
             } else if (!shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
-                openAppSettings()
+                AssistantActivityDelegate.openAppSettings(this)
             }
         }
 
@@ -63,7 +61,7 @@ class MainActivity : ComponentActivity() {
                 viewModel.refreshContacts()
             }
             if (!granted && perm != null && !shouldShowRequestPermissionRationale(perm)) {
-                openAppSettings()
+                AssistantActivityDelegate.openAppSettings(this)
             }
         }
 
@@ -207,40 +205,19 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun launchDelegated(intent: Intent) {
-        try {
-            startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        } catch (e: ActivityNotFoundException) {
-            if (intent.action == Intent.ACTION_WEB_SEARCH) {
-                val query = intent.getStringExtra(android.app.SearchManager.QUERY)
-                if (!query.isNullOrBlank()) {
-                    val fallback = Intent(
-                        Intent.ACTION_VIEW,
-                        Uri.parse("https://www.google.com/search?q=${Uri.encode(query)}"),
-                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    runCatching { startActivity(fallback) }
-                }
-            }
-            Timber.tag(TAG).w("no handler for delegated intent", e)
-        } catch (e: SecurityException) {
-            Timber.tag(TAG).w("not permitted to start ${intent.action}", e)
-        } finally {
-            viewModel.consumePendingIntent()
-        }
+        AssistantActivityDelegate.launchDelegated(
+            context = this,
+            intent = intent,
+            onFailure = viewModel::reportLaunchFailure,
+            onDone = viewModel::consumePendingIntent,
+        )
     }
 
     private fun openSession() {
         startActivity(Intent(this, com.assistant.voiceinteraction.AssistantActivity::class.java))
     }
 
-    private fun openAppSettings() {
-        startActivity(
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                .setData(Uri.fromParts("package", packageName, null)),
-        )
-    }
-
     private companion object {
-        const val TAG = "MainActivity"
         val CORE_PERMISSIONS = arrayOf(
             Manifest.permission.RECORD_AUDIO,
             Manifest.permission.ACCESS_COARSE_LOCATION,

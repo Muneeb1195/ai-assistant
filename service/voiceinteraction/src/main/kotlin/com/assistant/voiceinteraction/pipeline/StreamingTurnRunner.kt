@@ -2,7 +2,7 @@ package com.assistant.voiceinteraction.pipeline
 
 import com.assistant.model.RoutingTier
 import com.assistant.voiceinteraction.speech.SentenceChunker
-import com.assistant.voiceinteraction.speech.SpeechOutput
+import com.assistant.voiceinteraction.speech.SpeechOutputPort
 import com.assistant.voiceinteraction.ui.Exchange
 import com.assistant.voiceinteraction.ui.OutcomeKind
 import kotlinx.coroutines.CancellationException
@@ -18,7 +18,7 @@ object StreamingTurnRunner {
 
     suspend fun run(
         pipeline: CommandPipeline,
-        speechOutput: SpeechOutput,
+        speechOutput: SpeechOutputPort,
         utterance: String,
         exchangeId: Long,
         autoSpeak: Boolean,

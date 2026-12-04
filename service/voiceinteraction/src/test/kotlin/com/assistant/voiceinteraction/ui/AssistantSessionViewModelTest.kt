@@ -12,7 +12,6 @@ import com.assistant.model.ToolId
 import com.assistant.tools.ToolExecutor
 import com.assistant.tools.ToolOutcome
 import com.assistant.voiceinteraction.AssistantRuntime
-import com.assistant.voiceinteraction.pipeline.ChatHandler
 import com.google.common.truth.Truth.assertThat
 import java.time.LocalDateTime
 import org.junit.Before
@@ -38,12 +37,13 @@ class AssistantSessionViewModelTest {
     fun installRuntime() {
         AssistantRuntime.releaseModels()
         AssistantRuntime.install(resolver = resolver, executor = executor)
+        AssistantRuntime.quickAnswer = null
     }
 
     @Test
     fun `chat answer reaches UI with markdown reply and chat outcome`() {
         val chat = RecordingChatEngine()
-        AssistantRuntime.installAi(ChatHandler(chat), "Gemma GPU")
+        AssistantRuntime.installAi(chat, "Gemma GPU")
         val viewModel = AssistantSessionViewModel(RuntimeEnvironment.getApplication())
 
         viewModel.submit("what is the capital of France")
@@ -58,7 +58,7 @@ class AssistantSessionViewModelTest {
 
     @Test
     fun `unready AI reports escalated cleanly`() {
-        AssistantRuntime.installAi(ChatHandler(RecordingChatEngine(isReady = false)), "Gemma GPU")
+        AssistantRuntime.installAi(RecordingChatEngine(isReady = false), "Gemma GPU")
         val viewModel = AssistantSessionViewModel(RuntimeEnvironment.getApplication())
 
         viewModel.submit("explain quantum physics")
@@ -71,7 +71,7 @@ class AssistantSessionViewModelTest {
     @Test
     fun `Tier 0 command populates rich card and never consults AI`() {
         val chat = RecordingChatEngine()
-        AssistantRuntime.installAi(ChatHandler(chat), "Gemma GPU")
+        AssistantRuntime.installAi(chat, "Gemma GPU")
         val viewModel = AssistantSessionViewModel(RuntimeEnvironment.getApplication())
 
         viewModel.submit("set an alarm for 7am")

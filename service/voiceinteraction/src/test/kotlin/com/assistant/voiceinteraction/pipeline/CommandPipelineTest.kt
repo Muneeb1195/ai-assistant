@@ -46,7 +46,7 @@ class CommandPipelineTest {
         override fun close() = Unit
     }
 
-    private fun pipeline(ai: ChatHandler? = null, ensureAi: (suspend () -> ChatHandler?)? = null) =
+    private fun pipeline(ai: LlmEngine? = null, ensureAi: (suspend () -> LlmEngine?)? = null) =
         CommandPipeline(
             resolver = IntentResolver(clock = clock),
             executor = executor,
@@ -57,7 +57,7 @@ class CommandPipelineTest {
     @Test
     fun `Tier 0 hit never consults AI`() = runBlocking {
         val engine = FakeChatEngine()
-        val result = pipeline(ChatHandler(engine)).handle("Hey can you please set an alarm for 7am")
+        val result = pipeline(engine).handle("Hey can you please set an alarm for 7am")
 
         assertThat(result).isInstanceOf(CommandResult.Handled::class.java)
         assertThat((result as CommandResult.Handled).intent.tier).isEqualTo(RoutingTier.DETERMINISTIC)
@@ -68,7 +68,7 @@ class CommandPipelineTest {
     @Test
     fun `multi-turn clarification resolves on follow-up without touching AI`() = runBlocking {
         val engine = FakeChatEngine()
-        val p = pipeline(ChatHandler(engine))
+        val p = pipeline(engine)
 
         val first = p.handle("set an alarm")
         assertThat(first).isInstanceOf(CommandResult.NeedsInput::class.java)
@@ -97,7 +97,7 @@ class CommandPipelineTest {
             ai = null,
             ensureAi = {
                 lazyLoaded = true
-                ChatHandler(engine)
+                engine
             },
         )
 
@@ -113,14 +113,14 @@ class CommandPipelineTest {
         assertThat(pipeline(ai = null).handle("explain quantum physics"))
             .isInstanceOf(CommandResult.Escalated::class.java)
 
-        assertThat(pipeline(ChatHandler(FakeChatEngine(isReady = false))).handle("explain quantum physics"))
+        assertThat(pipeline(FakeChatEngine(isReady = false)).handle("explain quantum physics"))
             .isInstanceOf(CommandResult.Escalated::class.java)
     }
 
     @Test
     fun `empty utterance is ignored`() = runBlocking {
         val engine = FakeChatEngine()
-        assertThat(pipeline(ChatHandler(engine)).handle("   ")).isEqualTo(CommandResult.Ignored("   "))
+        assertThat(pipeline(engine).handle("   ")).isEqualTo(CommandResult.Ignored("   "))
         assertThat(engine.chats).isEqualTo(0)
     }
 
@@ -189,7 +189,7 @@ class CommandPipelineTest {
         val withAi = CommandPipeline(
             resolver = IntentResolver(clock = clock),
             executor = executor,
-            ai = { ChatHandler(FakeChatEngine(reply = "AI answer")) },
+            ai = { FakeChatEngine(reply = "AI answer") },
             quickAnswer = { "Web fallback" },
         )
         val aiResult = withAi.handle("who is Nikola Tesla")

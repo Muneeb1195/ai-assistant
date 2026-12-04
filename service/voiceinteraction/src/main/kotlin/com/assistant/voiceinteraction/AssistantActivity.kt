@@ -1,11 +1,8 @@
 package com.assistant.voiceinteraction
 
 import android.Manifest
-import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.addCallback
 import androidx.activity.compose.setContent
@@ -16,6 +13,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.view.WindowCompat
 import com.assistant.designsystem.theme.AssistantTheme
+import com.assistant.voiceinteraction.ui.AssistantActivityDelegate
 import com.assistant.voiceinteraction.ui.AssistantSessionScreen
 import com.assistant.voiceinteraction.ui.AssistantSessionViewModel
 import timber.log.Timber
@@ -57,10 +55,7 @@ class AssistantActivity : ComponentActivity() {
             lastRequestedPermission = null
             viewModel.consumePendingPermission(granted = granted, retryUtterance = retry)
             if (!granted && perm != null && !shouldShowRequestPermissionRationale(perm)) {
-                startActivity(
-                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                        .setData(Uri.fromParts("package", packageName, null)),
-                )
+                AssistantActivityDelegate.openAppSettings(this)
             }
         }
 
@@ -125,45 +120,16 @@ class AssistantActivity : ComponentActivity() {
         super.onStop()
     }
 
-    /**
- * Starts an intent another app owns, then clears the ViewModel's copy.
- *
- * Ordering matters: clear **after** the launch. Clearing first means a failed
- * launch loses the intent permanently and the tool silently does nothing — the
- * very bug this replaces. [ActivityNotFoundException] is caught and surfaced as
- * a spoken message rather than a crash, because "no app can do this" is a
- * routine outcome on a bare AOSP image, not an exceptional one.
- */
-private fun intentHandlerLabel(intent: Intent): String? =
-        packageManager
-            .queryIntentActivities(intent, 0)
-            .firstOrNull()
-            ?.loadLabel(packageManager)
-            ?.toString()
-
-    /**
-     * Starts an intent owned by another app, then clears the ViewModel's copy.
-     *
-     * Ordering matters: clear **after** the launch. Clearing first means a failed
-     * launch loses the intent permanently and the tool silently does nothing — the
-     * very bug this state exists to fix. [ActivityNotFoundException] is caught and
-     * surfaced as a spoken message rather than a crash, because "no app can do
-     * this" is a routine outcome on a bare AOSP image, not an exceptional one.
-     */
     private fun launchDelegated(intent: Intent) {
-    try {
-        startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    } catch (e: ActivityNotFoundException) {
-        Timber.tag(TAG).w("no handler for delegated intent", e)
-        viewModel.reportLaunchFailure(
-            intentHandlerLabel(intent) ?: "that app",
+        AssistantActivityDelegate.launchDelegated(
+            context = this,
+            intent = intent,
+            onFailure = viewModel::reportLaunchFailure,
+            onDone = viewModel::consumePendingIntent,
         )
-    } finally {
-        viewModel.consumePendingIntent()
     }
-}
 
-private fun onMicClicked() {
+    private fun onMicClicked() {
         if (viewModel.state.value.listening) {
             viewModel.stopListening()
             return
@@ -171,23 +137,12 @@ private fun onMicClicked() {
         if (viewModel.hasMicPermission()) {
             viewModel.listen()
         } else {
-            // Already denied once; a second identical prompt is spam, so send
-            // the user somewhere they can fix it.
-            startActivity(
-                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                    .setData(Uri.fromParts("package", packageName, null)),
-            )
+            AssistantActivityDelegate.openAppSettings(this)
         }
     }
 
     companion object {
         private const val TAG = "AssistantActivity"
-
-        /**
-         * Bundle forwarded from [AssistantSession.onShow]. Phase 4 reads
-         * `AssistStructure` out of it; today it is carried so the plumbing
-         * exists and the Activity can ignore it without a signature change.
-         */
         const val EXTRA_ASSIST = "com.assistant.voiceinteraction.extra.ASSIST"
     }
 }

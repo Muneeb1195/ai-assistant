@@ -112,7 +112,7 @@ class SpeechInput(
      * locale — see [defaultRecognizerLocale] for why that is not `Locale.US`.
      */
     private val recognizerLocale: Locale = defaultRecognizerLocale(context),
-) {
+) : SpeechInputPort {
 
     /**
      * The locale the current listen actually uses. Starts at [recognizerLocale]
@@ -138,15 +138,15 @@ class SpeechInput(
      */
     private var resultDelivered = false
 
-    val isAvailable: Boolean
+    override val isAvailable: Boolean
         get() = SpeechRecognizer.isRecognitionAvailable(context)
 
     /** Without this, [start] fails with [SpeechError.NoMicrophonePermission]. */
-    fun hasMicPermission(): Boolean =
+    override fun hasMicPermission(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
 
-    fun start() {
+    override fun start() {
         if (!hasMicPermission()) {
             onError(SpeechError.NoMicrophonePermission)
             return
@@ -224,7 +224,7 @@ class SpeechInput(
         onListeningChanged(true)
     }
 
-    fun stop() {
+    override fun stop() {
         retryPending = false
         recognizer?.stopListening()
         onVoiceLevel(0f)
@@ -232,7 +232,7 @@ class SpeechInput(
     }
 
     /** Terminal. Call from onDestroy / onCleared. */
-    fun release() {
+    override fun release() {
         retryPending = false
         releaseRecognizer()
         onVoiceLevel(0f)

@@ -379,4 +379,34 @@ object Catalog {
         if (domains.isEmpty()) return emptyList()
         return ALL.filter { it.domain in domains }
     }
+
+    /** Spoken prompt for a missing slot when clarifying a partial [com.assistant.model.ToolCall]. */
+    fun clarificationPrompt(toolId: ToolId, missingSlots: List<String>): String {
+        val title = require(toolId).title.lowercase()
+        val slots = missingSlots.joinToString(" and ") { slotPhrase(it) }
+        return "What $slots for the $title?"
+    }
+
+    /** Default quick-reply suggestions for a missing slot. */
+    fun slotSuggestions(slot: String?): List<String> = when (slot) {
+        "time" -> listOf("7:00 AM", "8:00 AM", "In 30 minutes", "Cancel")
+        "duration" -> listOf("5 minutes", "10 minutes", "15 minutes", "Cancel")
+        "enabled" -> listOf("On", "Off", "Cancel")
+        else -> listOf("Cancel")
+    }
+
+    private fun slotPhrase(param: String): String = when (param) {
+        "time" -> "time"
+        "duration" -> "length of time"
+        "label" -> "label"
+        "text" -> "reminder text"
+        "title" -> "title"
+        "recipient" -> "recipient"
+        "body" -> "message"
+        "destination" -> "destination"
+        "appName" -> "app name"
+        "query" -> "query"
+        "enabled" -> "on or off"
+        else -> param
+    }
 }

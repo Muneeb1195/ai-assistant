@@ -2,13 +2,16 @@ package com.assistant.voiceinteraction
 
 import com.assistant.intent.IntentResolver
 import com.assistant.llm.EngineBackendKind
+import com.assistant.llm.LlmEngine
 import com.assistant.llm.config.AiProvider
 import com.assistant.llm.config.AiSettingsStore
+import com.assistant.tools.QuickWebClient
 import com.assistant.tools.ToolExecutor
-import com.assistant.voiceinteraction.pipeline.ChatHandler
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 
 /**
  * Process-wide composition root for the assistant runtime.
@@ -30,7 +33,7 @@ object AssistantRuntime {
     private var settingsStoreRef: AiSettingsStore? = null
 
     @Volatile
-    private var aiRef: ChatHandler? = null
+    private var aiRef: LlmEngine? = null
 
     @Volatile
     var aiModelLabel: String? = null
@@ -41,7 +44,12 @@ object AssistantRuntime {
         private set
 
     @Volatile
-    private var aiLoaderRef: (suspend () -> ChatHandler?)? = null
+    private var aiLoaderRef: (suspend () -> LlmEngine?)? = null
+
+    @Volatile
+    var quickAnswer: (suspend (String) -> String?)? = { query ->
+        withContext(Dispatchers.IO) { QuickWebClient.instantAnswer(query) }
+    }
 
     private val _engineStatus = MutableStateFlow(EngineStatus())
     val engineStatus: StateFlow<EngineStatus> = _engineStatus.asStateFlow()
@@ -57,7 +65,7 @@ object AssistantRuntime {
     val isInstalled: Boolean
         get() = resolverRef != null && executorRef != null
 
-    val ai: ChatHandler?
+    val ai: LlmEngine?
         get() = aiRef
 
     val settingsStore: AiSettingsStore?
@@ -67,7 +75,7 @@ object AssistantRuntime {
         resolver: IntentResolver,
         executor: ToolExecutor,
         settingsStore: AiSettingsStore? = null,
-        aiLoader: (suspend () -> ChatHandler?)? = null,
+        aiLoader: (suspend () -> LlmEngine?)? = null,
     ) {
         resolverRef = resolver
         executorRef = executor
@@ -75,17 +83,26 @@ object AssistantRuntime {
         aiLoaderRef = aiLoader
     }
 
-    fun installAi(handler: ChatHandler, modelLabel: String = handler.modelLabel) {
+    fun installAi(engine: LlmEngine, modelLabel: String = badgeFor(engine)) {
         aiRef?.close()
-        aiRef = handler
+        aiRef = engine
         aiModelLabel = modelLabel
-        aiBackendKind = handler.backendKind
+        aiBackendKind = engine.backendKind
         _engineStatus.value = _engineStatus.value.copy(
-            backendKind = handler.backendKind,
+            backendKind = engine.backendKind,
             modelLabel = modelLabel,
-            loaded = handler.isReady,
+            loaded = engine.isReady,
             loading = false,
         )
+    }
+
+    fun badgeFor(engine: LlmEngine): String = when (engine.backendKind) {
+        EngineBackendKind.NPU -> "${engine.modelLabel} · NPU"
+        EngineBackendKind.GPU -> "${engine.modelLabel} · GPU"
+        EngineBackendKind.CPU -> "${engine.modelLabel} · CPU"
+        EngineBackendKind.AICORE_GEMINI_NANO -> "Gemini Nano"
+        EngineBackendKind.CLOUD_API -> engine.modelLabel
+        EngineBackendKind.NONE -> "Fast Offline"
     }
 
     fun updateStatus(
@@ -105,7 +122,7 @@ object AssistantRuntime {
     }
 
     /** Lazy on-demand AI loader invoked by [com.assistant.voiceinteraction.pipeline.CommandPipeline]. */
-    suspend fun ensureAi(): ChatHandler? {
+    suspend fun ensureAi(): LlmEngine? {
         aiRef?.takeIf { it.isReady }?.let { return it }
         return aiLoaderRef?.invoke()
     }

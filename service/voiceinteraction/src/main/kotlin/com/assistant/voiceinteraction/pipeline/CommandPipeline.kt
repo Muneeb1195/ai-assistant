@@ -5,10 +5,12 @@ import com.assistant.intent.FollowUpOutcome
 import com.assistant.intent.IntentResolver
 import com.assistant.intent.PendingClarification
 import com.assistant.intent.registry.Catalog
+import com.assistant.llm.LlmEngine
 import com.assistant.model.ResolvedIntent
 import com.assistant.model.ToolCall
 import com.assistant.tools.ToolExecutor
 import com.assistant.tools.ToolOutcome
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import timber.log.Timber
@@ -64,8 +66,8 @@ sealed interface PipelineEvent {
 class CommandPipeline(
     private val resolver: IntentResolver,
     private val executor: ToolExecutor,
-    private val ai: () -> ChatHandler? = { null },
-    private val ensureAi: (suspend () -> ChatHandler?)? = null,
+    private val ai: () -> LlmEngine? = { null },
+    private val ensureAi: (suspend () -> LlmEngine?)? = null,
     private val quickAnswer: (suspend (String) -> String?)? = null,
 ) {
     @Volatile
@@ -164,43 +166,48 @@ class CommandPipeline(
             }
 
             is ResolvedIntent.Escalate -> {
-                var chat = ai()
-                if (chat == null && ensureAi != null) {
+                var engine = ai()
+                if (engine == null && ensureAi != null) {
                     emit(PipelineEvent.AiLoading("Preparing AI model…"))
-                    chat = ensureAi.invoke()
+                    engine = ensureAi.invoke()
                 }
-                if (chat != null && chat.isReady) {
-                    var completedText: String? = null
+                if (engine != null && engine.isReady) {
+                    val accumulated = StringBuilder()
                     var declineReason: String? = null
-                    chat.streamAnswer(text).collect { ev ->
-                        when (ev) {
-                            is ChatHandler.StreamEvent.Delta ->
-                                emit(PipelineEvent.ChatDelta(text, ev.chunk, ev.accumulated))
-                            is ChatHandler.StreamEvent.Completed ->
-                                completedText = ev.text
-                            is ChatHandler.StreamEvent.Declined ->
-                                declineReason = ev.reason
+                    try {
+                        engine.streamComplete(text, DEFAULT_MAX_OUTPUT_TOKENS).collect { chunk ->
+                            if (chunk.isNotEmpty()) {
+                                accumulated.append(chunk)
+                                emit(PipelineEvent.ChatDelta(text, chunk, accumulated.toString()))
+                            }
                         }
+                    } catch (e: CancellationException) {
+                        engine.cancelGeneration()
+                        throw e
+                    } catch (e: Throwable) {
+                        Timber.w(e, "AI stream failed")
+                        declineReason = e.message ?: e::class.java.simpleName
                     }
-                    val answer = completedText
+                    val answer = accumulated.toString().trim().takeIf { it.isNotEmpty() && declineReason == null }
                     if (answer != null) {
                         emit(
                             PipelineEvent.Finished(
                                 CommandResult.Chat(
                                     utterance = text,
                                     text = answer,
-                                    modelLabel = chat.modelLabel,
+                                    modelLabel = engine.modelLabel,
                                 )
                             )
                         )
                     } else {
-                        Timber.i("AI declined (%s)", declineReason)
+                        val reason = declineReason ?: "AI model returned nothing"
+                        Timber.i("AI declined (%s)", reason)
                         emit(
                             PipelineEvent.Finished(
                                 CommandResult.Escalated(
                                     utterance = text,
                                     intent = intent,
-                                    reason = declineReason ?: intent.reason,
+                                    reason = reason,
                                 )
                             )
                         )
@@ -277,31 +284,13 @@ class CommandPipeline(
         is ToolOutcome.NotImplemented -> "I can't do that yet — ${outcome.reason}"
     }
 
-    private fun promptFor(intent: ResolvedIntent.Clarify): String {
-        val title = Catalog.require(intent.partial.toolId).title.lowercase()
-        val slots = intent.missing.joinToString(" and ") { slotPhrase(it) }
-        return "What $slots for the $title?"
-    }
+    private fun promptFor(intent: ResolvedIntent.Clarify): String =
+        Catalog.clarificationPrompt(intent.partial.toolId, intent.missing)
 
-    private fun slotPhrase(param: String): String = when (param) {
-        "time" -> "time"
-        "duration" -> "length of time"
-        "label" -> "label"
-        "text" -> "reminder text"
-        "title" -> "title"
-        "recipient" -> "recipient"
-        "body" -> "message"
-        "destination" -> "destination"
-        "appName" -> "app name"
-        "query" -> "query"
-        "enabled" -> "on or off"
-        else -> param
-    }
+    private fun suggestionsFor(slot: String?): List<String> =
+        Catalog.slotSuggestions(slot)
 
-    private fun suggestionsFor(slot: String?): List<String> = when (slot) {
-        "time" -> listOf("7:00 AM", "8:00 AM", "In 30 minutes", "Cancel")
-        "duration" -> listOf("5 minutes", "10 minutes", "15 minutes", "Cancel")
-        "enabled" -> listOf("On", "Off", "Cancel")
-        else -> listOf("Cancel")
+    private companion object {
+        const val DEFAULT_MAX_OUTPUT_TOKENS = 512
     }
 }

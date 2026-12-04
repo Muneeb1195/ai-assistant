@@ -7,6 +7,7 @@ import android.content.pm.ApplicationInfo
 import android.os.Bundle
 import com.assistant.intent.IntentResolver
 import com.assistant.llm.EngineBackendKind
+import com.assistant.llm.LlmEngine
 import com.assistant.llm.LlmEngines
 import com.assistant.llm.config.AiProvider
 import com.assistant.llm.config.AiSettingsStore
@@ -16,7 +17,6 @@ import com.assistant.model.RoutingTier
 import com.assistant.platform.AndroidClock
 import com.assistant.tools.IntentToolExecutor
 import com.assistant.voiceinteraction.AssistantRuntime
-import com.assistant.voiceinteraction.pipeline.ChatHandler
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -94,7 +94,7 @@ class AssistantApplication : Application() {
         }
     }
 
-    private suspend fun loadConfiguredAi(): ChatHandler? = loadMutex.withLock {
+    private suspend fun loadConfiguredAi(): LlmEngine? = loadMutex.withLock {
         val cfg = settingsStore.current()
         val sig = cfg.engineSignature()
         AssistantRuntime.ai?.takeIf { it.isReady && lastLoadedSignature == sig }?.let { return it }
@@ -161,19 +161,11 @@ class AssistantApplication : Application() {
             return null
         }
 
-        val handler = ChatHandler(engine = engine)
-        val badge = when (engine.backendKind) {
-            EngineBackendKind.NPU -> "${engine.modelLabel} · NPU"
-            EngineBackendKind.GPU -> "${engine.modelLabel} · GPU"
-            EngineBackendKind.CPU -> "${engine.modelLabel} · CPU"
-            EngineBackendKind.AICORE_GEMINI_NANO -> "Gemini Nano"
-            EngineBackendKind.CLOUD_API -> engine.modelLabel
-            EngineBackendKind.NONE -> "Fast Offline"
-        }
-        AssistantRuntime.installAi(handler, badge)
+        val badge = AssistantRuntime.badgeFor(engine)
+        AssistantRuntime.installAi(engine, badge)
         lastLoadedSignature = sig
         Timber.i("Installed AI engine: %s (%s)", badge, engine.backendKind)
-        handler
+        engine
     }
 
     private val foregroundTracker = object : ActivityLifecycleCallbacks {

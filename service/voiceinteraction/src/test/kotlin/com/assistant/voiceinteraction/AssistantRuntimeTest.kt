@@ -2,7 +2,6 @@ package com.assistant.voiceinteraction
 
 import com.assistant.llm.EngineBackendKind
 import com.assistant.llm.LlmEngine
-import com.assistant.voiceinteraction.pipeline.ChatHandler
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
 
@@ -24,7 +23,7 @@ class AssistantRuntimeTest {
     @Test
     fun `releaseModels closes the AI engine and clears ref`() {
         val engine = ClosingEngine()
-        AssistantRuntime.installAi(ChatHandler(engine), "Gemma GPU")
+        AssistantRuntime.installAi(engine, "Gemma GPU")
         assertThat(AssistantRuntime.ai).isNotNull()
 
         AssistantRuntime.releaseModels()

@@ -30,22 +30,19 @@ import com.assistant.platform.AndroidClock
 import com.assistant.tools.ContactResolver
 import com.assistant.tools.IntentToolExecutor
 import com.assistant.tools.QuickWebClient
-import com.assistant.tools.ToolOutcome
 import com.assistant.voiceinteraction.AssistantRuntime
 import com.assistant.voiceinteraction.pipeline.CommandPipeline
-import com.assistant.voiceinteraction.pipeline.CommandResult
-import com.assistant.voiceinteraction.pipeline.StreamingTurnRunner
 import com.assistant.voiceinteraction.speech.NameMatcher
-import com.assistant.voiceinteraction.speech.SpeechError
 import com.assistant.voiceinteraction.speech.SpeechInput
 import com.assistant.voiceinteraction.speech.SpeechOutput
 import com.assistant.voiceinteraction.speech.VoiceOption
+import com.assistant.voiceinteraction.ui.AssistantActivityDelegate
+import com.assistant.voiceinteraction.ui.AssistantSessionCoordinator
 import com.assistant.voiceinteraction.ui.AssistantStatus
 import com.assistant.voiceinteraction.ui.Exchange
 import com.assistant.voiceinteraction.ui.OutcomeKind
 import com.assistant.voiceinteraction.ui.PendingIntentLaunch
 import com.assistant.voiceinteraction.ui.PendingPermissionRequest
-import com.assistant.voiceinteraction.ui.ToolCardMapper
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -110,15 +107,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         executor = executor,
         ai = { AssistantRuntime.ai },
         ensureAi = { AssistantRuntime.ensureAi() },
-        quickAnswer = { query ->
-            withContext(Dispatchers.IO) { QuickWebClient.instantAnswer(query) }
-        },
+        quickAnswer = { query -> AssistantRuntime.quickAnswer?.invoke(query) },
     )
 
-    private var nextIntentId = 0L
-    private var nextPermissionId = 0L
-    private var nextExchangeId = 1L
-    private var activeTurnJob: Job? = null
     private var transferJob: Job? = null
     @Volatile
     private var contactNames: List<String> = emptyList()
@@ -126,30 +117,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val speechOutput = SpeechOutput(
         context = application,
         onReady = { ready ->
+            coordinator.onTtsReady(ready)
             if (ready) refreshVoices()
         },
     )
 
     private val speechInput = SpeechInput(
         context = application,
-        onPartial = { p -> _state.value = _state.value.copy(partial = p) },
+        onPartial = { p -> coordinator.onPartial(p) },
         onFinal = ::submit,
         refine = { hypotheses ->
             val names = contactNames
             if (names.isEmpty()) null else NameMatcher(names).correct(hypotheses)
         },
         biasingStrings = { contactNames },
-        onError = ::onSpeechError,
-        onListeningChanged = { listening ->
-            _state.value = _state.value.copy(
-                listening = listening,
-                status = if (listening) AssistantStatus.Listening
-                else if (_state.value.status == AssistantStatus.Listening) AssistantStatus.Idle
-                else _state.value.status,
-            )
-        },
-        onVoiceLevel = { level -> _state.value = _state.value.copy(voiceLevel = level) },
+        onError = { err -> coordinator.onSpeechError(err) },
+        onListeningChanged = { listening -> coordinator.onListeningChanged(listening) },
+        onVoiceLevel = { level -> coordinator.onVoiceLevel(level) },
     )
+
+    private val coordinator: AssistantSessionCoordinator by lazy {
+        AssistantSessionCoordinator(
+            scope = viewModelScope,
+            pipeline = pipeline,
+            speechInput = speechInput,
+            speechOutput = speechOutput,
+            autoSpeakProvider = { _state.value.settings.autoSpeakReplies },
+            handlerLabelLookup = { intent -> AssistantActivityDelegate.handlerLabel(getApplication(), intent) },
+            onTurnCompleted = ::persistCurrentThread,
+        )
+    }
 
     private val _state = MutableStateFlow(
         MainUiState(
@@ -160,6 +157,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val state: StateFlow<MainUiState> = _state.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            coordinator.state.collect { s ->
+                _state.value = _state.value.copy(
+                    status = s.status,
+                    partial = s.partial,
+                    voiceLevel = s.voiceLevel,
+                    loadingNotice = s.loadingNotice,
+                    exchanges = s.exchanges,
+                    listening = s.listening,
+                    pendingIntent = s.pendingIntent,
+                    pendingPermission = s.pendingPermission,
+                )
+            }
+        }
         viewModelScope.launch {
             settingsStore.settings.collect { cfg ->
                 speechOutput.setSpeechRate(cfg.speechRate)
@@ -250,100 +261,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    fun hasMicPermission(): Boolean = speechInput.hasMicPermission()
+    fun hasMicPermission(): Boolean = coordinator.hasMicPermission()
 
-    fun toggleMic() {
-        if (_state.value.listening) {
-            speechInput.stop()
-        } else {
-            cancelGeneration()
-            speechOutput.stop()
-            _state.value = _state.value.copy(status = AssistantStatus.Listening, partial = "")
-            speechInput.start()
-        }
-    }
+    fun toggleMic() = coordinator.toggleMic()
 
-    fun stopListening() = speechInput.stop()
+    fun stopListening() = coordinator.stopListening()
 
-    fun speak(text: String) = speechOutput.speak(text)
+    fun speak(text: String) = coordinator.speak(text)
 
-    fun submit(raw: String) {
-        val text = raw.trim()
-        if (text.isEmpty()) return
+    fun submit(raw: String) = coordinator.submit(raw)
 
-        activeTurnJob?.cancel()
-        speechOutput.stop()
-        speechInput.stop()
-
-        val exchangeId = nextExchangeId++
-        val placeholder = Exchange(
-            id = exchangeId,
-            utterance = text,
-            reply = "",
-            trace = "",
-            tier = null,
-            outcomeKind = OutcomeKind.Chat,
-            isStreaming = true,
-        )
-
-        _state.value = _state.value.copy(
-            status = AssistantStatus.Thinking,
-            partial = "",
-            voiceLevel = 0f,
-            loadingNotice = null,
-            pendingIntent = null,
-            exchanges = _state.value.exchanges + placeholder,
-        )
-
-        activeTurnJob = viewModelScope.launch {
-            StreamingTurnRunner.run(
-                pipeline = pipeline,
-                speechOutput = speechOutput,
-                utterance = text,
-                exchangeId = exchangeId,
-                autoSpeak = _state.value.settings.autoSpeakReplies,
-                onLoading = { msg -> _state.value = _state.value.copy(loadingNotice = msg) },
-                onReplaceExchange = ::replaceExchange,
-                onReplying = {
-                    _state.value = _state.value.copy(status = AssistantStatus.Replying, loadingNotice = null)
-                },
-                buildFinalExchange = ::exchangeFor,
-                onFinished = { _, _ ->
-                    _state.value = _state.value.copy(status = AssistantStatus.Idle, loadingNotice = null)
-                    persistCurrentThread()
-                },
-            )
-        }
-    }
-
-    fun cancelGeneration() {
-        activeTurnJob?.cancel()
-        activeTurnJob = null
-        pipeline.cancelGeneration()
-        speechOutput.stop()
-        _state.value = _state.value.copy(
-            status = AssistantStatus.Idle,
-            loadingNotice = null,
-            exchanges = _state.value.exchanges.map { if (it.isStreaming) it.copy(isStreaming = false) else it },
-        )
-    }
+    fun cancelGeneration() = coordinator.cancelGeneration()
 
     fun newConversation() {
-        cancelGeneration()
-        pipeline.resetConversation()
+        coordinator.resetConversation()
         _state.value = _state.value.copy(
             activeConversationId = UUID.randomUUID().toString(),
-            exchanges = emptyList(),
             backStack = listOf(AppDestination.HOME),
         )
     }
 
     fun openConversation(saved: SavedConversation) {
-        cancelGeneration()
-        pipeline.resetConversation()
         val restored = saved.exchanges.map { s ->
             Exchange(
-                id = nextExchangeId++,
+                id = coordinator.allocateExchangeId(),
                 utterance = s.utterance,
                 reply = s.reply,
                 trace = s.trace,
@@ -352,9 +293,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 modelLabel = s.modelLabel,
             )
         }
+        coordinator.restoreExchanges(restored)
         _state.value = _state.value.copy(
             activeConversationId = saved.id,
-            exchanges = restored,
             backStack = listOf(AppDestination.HOME),
         )
     }
@@ -571,127 +512,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun consumePendingIntent() {
-        _state.value = _state.value.copy(pendingIntent = null)
-    }
+    fun consumePendingIntent() = coordinator.consumePendingIntent()
 
-    fun consumePendingPermission(granted: Boolean, retryUtterance: String?) {
-        _state.value = _state.value.copy(pendingPermission = null)
-        if (granted && !retryUtterance.isNullOrBlank()) {
-            submit(retryUtterance)
-        }
-    }
+    fun consumePendingPermission(granted: Boolean, retryUtterance: String?) =
+        coordinator.consumePendingPermission(granted, retryUtterance)
+
+    fun reportLaunchFailure(what: String) = coordinator.reportLaunchFailure(what)
 
     fun markInitialPermissionsPrompted() {
         viewModelScope.launch { settingsStore.setHasPromptedPermissions(true) }
     }
 
-    private fun replaceExchange(id: Long, transform: (Exchange) -> Exchange) {
-        val current = _state.value.exchanges
-        val idx = current.indexOfLast { it.id == id }
-        if (idx < 0) return
-        val copy = current.toMutableList()
-        copy[idx] = transform(copy[idx])
-        _state.value = _state.value.copy(exchanges = copy)
-    }
-
-    private fun onSpeechError(error: SpeechError) {
-        val exchange = Exchange(
-            id = nextExchangeId++,
-            utterance = "",
-            reply = error.message,
-            trace = "speech/${error.name.lowercase()}",
-            tier = null,
-            outcomeKind = OutcomeKind.Escalated,
-        )
-        _state.value = _state.value.copy(
-            status = AssistantStatus.Idle,
-            listening = false,
-            voiceLevel = 0f,
-            exchanges = _state.value.exchanges + exchange,
-        )
-    }
-
-    private fun exchangeFor(id: Long, utterance: String, result: CommandResult): Exchange {
-        _state.value = _state.value.copy(pendingIntent = null, pendingPermission = null)
-        return when (result) {
-            is CommandResult.Handled -> {
-                (result.outcome as? ToolOutcome.Delegate)?.let { delegate ->
-                    _state.value = _state.value.copy(
-                        pendingIntent = PendingIntentLaunch(delegate.intent, nextIntentId++),
-                    )
-                }
-                (result.outcome as? ToolOutcome.PermissionRequired)?.let { req ->
-                    _state.value = _state.value.copy(
-                        pendingPermission = PendingPermissionRequest(
-                            permission = req.permission,
-                            retryUtterance = utterance,
-                            id = nextPermissionId++,
-                        ),
-                    )
-                }
-                val tool = Catalog.byId[result.intent.call.toolId]
-                Exchange(
-                    id = id,
-                    utterance = utterance,
-                    reply = result.spoken,
-                    trace = "${tool?.title ?: "?"} · ${result.intent.ruleId} · ${"%.0f%%".format(result.intent.confidence * 100f)}",
-                    tier = result.intent.tier,
-                    outcomeKind = OutcomeKind.Handled,
-                    card = ToolCardMapper.map(result.intent.call, result.outcome, result.spoken),
-                )
-            }
-            is CommandResult.NeedsInput -> Exchange(
-                id = id,
-                utterance = utterance,
-                reply = result.prompt,
-                trace = "clarify · ${result.missing.joinToString(", ")}",
-                tier = RoutingTier.DETERMINISTIC,
-                outcomeKind = OutcomeKind.NeedsInput,
-                suggestions = result.suggestions,
-            )
-            is CommandResult.Chat -> Exchange(
-                id = id,
-                utterance = utterance,
-                reply = result.text,
-                trace = "ai · ${result.modelLabel} · ${result.text.length} chars",
-                tier = RoutingTier.CHAT_MODEL,
-                outcomeKind = OutcomeKind.Chat,
-                modelLabel = result.modelLabel,
-            )
-            is CommandResult.Cancelled -> Exchange(
-                id = id,
-                utterance = utterance,
-                reply = "Cancelled.",
-                trace = "cancelled",
-                tier = RoutingTier.DETERMINISTIC,
-                outcomeKind = OutcomeKind.Ignored,
-            )
-            is CommandResult.Escalated -> Exchange(
-                id = id,
-                utterance = utterance,
-                reply = "No AI backend is active for open-ended questions. Tap the model pill above to enable On-Device GPU, Gemini Nano, or a custom API — or search Google below.",
-                trace = "escalated · ${result.reason}",
-                tier = null,
-                outcomeKind = OutcomeKind.Escalated,
-                suggestions = listOf("Google ${utterance.take(60)}"),
-            )
-            is CommandResult.Ignored -> Exchange(
-                id = id,
-                utterance = utterance,
-                reply = "",
-                trace = "ignored",
-                tier = null,
-                outcomeKind = OutcomeKind.Ignored,
-            )
-        }
-    }
-
     override fun onCleared() {
-        activeTurnJob?.cancel()
         transferJob?.cancel()
-        speechInput.release()
-        speechOutput.release()
+        coordinator.release()
         super.onCleared()
     }
 }
