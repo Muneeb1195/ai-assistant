@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.Flow
 import timber.log.Timber
 
 enum class LocalAcceleratorPreference(val displayName: String) {
+    AUTO_NPU("NPU (Auto fallback to GPU/CPU)"),
     AUTO_GPU("GPU (Auto fallback to CPU)"),
     CPU_ONLY("CPU Only (4 threads)"),
 }
@@ -17,8 +18,9 @@ enum class LocalAcceleratorPreference(val displayName: String) {
 object LlmEngines {
 
     /**
-     * Loads a local `.litertlm` model targeting **GPU first** with automatic CPU fallback
-     * so the assistant works across Adreno, Mali/Immortalis, Tensor, and Exynos devices.
+     * Loads a local `.litertlm` model targeting the preferred hardware accelerator
+     * (**NPU → GPU → CPU** or **GPU → CPU**) so the assistant works across
+     * NPU-compiled models as well as universal Adreno, Mali, Tensor, and Exynos devices.
      */
     fun forLocalModel(
         modelPath: String,
@@ -26,7 +28,23 @@ object LlmEngines {
         cacheDir: String? = null,
         preference: LocalAcceleratorPreference = LocalAcceleratorPreference.AUTO_GPU,
     ): LlmEngine {
-        if (preference == LocalAcceleratorPreference.AUTO_GPU) {
+        if (preference == LocalAcceleratorPreference.AUTO_NPU) {
+            Timber.i("Loading local model on NPU: %s", modelPath)
+            val npu = runCatching {
+                LiteRtLmEngine(
+                    modelPath = modelPath,
+                    backend = Backend.NPU(),
+                    backendKind = EngineBackendKind.NPU,
+                    executor = executor,
+                    cacheDir = cacheDir,
+                )
+            }.getOrNull()
+            if (npu != null && npu.isReady) return npu
+            npu?.close()
+            Timber.w("NPU backend unavailable for %s; falling back to GPU", modelPath)
+        }
+
+        if (preference == LocalAcceleratorPreference.AUTO_NPU || preference == LocalAcceleratorPreference.AUTO_GPU) {
             Timber.i("Loading local model on GPU: %s", modelPath)
             val gpu = LiteRtLmEngine(
                 modelPath = modelPath,

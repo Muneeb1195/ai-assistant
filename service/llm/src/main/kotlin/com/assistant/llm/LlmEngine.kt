@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.flow
 
 /** Which execution backend is serving the active AI engine. */
 enum class EngineBackendKind(val displayName: String) {
+    NPU("NPU"),
     GPU("GPU"),
     CPU("CPU"),
     AICORE_GEMINI_NANO("Gemini Nano"),

@@ -175,7 +175,13 @@ fun ModelsScreen(
                                 selected = state.settings.localAccelerator == pref,
                                 onClick = { onSetAccelerator(pref) },
                                 label = {
-                                    Text(if (pref == LocalAcceleratorPreference.AUTO_GPU) "GPU (Auto)" else "CPU Only")
+                                    Text(
+                                        when (pref) {
+                                            LocalAcceleratorPreference.AUTO_NPU -> "NPU (Auto)"
+                                            LocalAcceleratorPreference.AUTO_GPU -> "GPU (Auto)"
+                                            LocalAcceleratorPreference.CPU_ONLY -> "CPU Only"
+                                        }
+                                    )
                                 },
                             )
                         }

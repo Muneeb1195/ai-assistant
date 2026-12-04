@@ -163,6 +163,7 @@ class AssistantApplication : Application() {
 
         val handler = ChatHandler(engine = engine)
         val badge = when (engine.backendKind) {
+            EngineBackendKind.NPU -> "${engine.modelLabel} · NPU"
             EngineBackendKind.GPU -> "${engine.modelLabel} · GPU"
             EngineBackendKind.CPU -> "${engine.modelLabel} · CPU"
             EngineBackendKind.AICORE_GEMINI_NANO -> "Gemini Nano"
