@@ -1,0 +1,82 @@
+[versions]
+kotlin = "2.4.21"
+litertlm = "0.18.0"
+gson = "2.14.0"
+agp = "9.4.0"
+androidxCore = "1.19.1"
+androidxActivity = "1.13.0"
+androidxLifecycle = "2.11.0"
+composeBom = "2026.09.00"
+# material3 is pinned AHEAD of the BOM on purpose: the BOM's 1.4.0 keeps the
+# Expressive theme internal, while 1.5.0-beta01 exposes MaterialExpressiveTheme,
+# MotionScheme and the expressive components as public experimental API behind
+# @ExperimentalMaterial3ExpressiveApi. Re-check on every BOM bump — the day the
+# BOM ships >= 1.5.0 stable this pin should go away.
+material3 = "1.5.0-beta01"
+coroutines = "1.11.0"
+timber = "5.0.1"
+kotlinxSerialization = "1.11.0"
+junit = "4.13.2"
+truth = "1.4.5"
+# Robolectric 4.16 is the first line that ships an Android 16 (API 36) runtime,
+# which is what `:app`'s unit tests need — the emulator image is API 36.
+robolectric = "4.16"
+androidxTest = "1.7.0"
+
+[libraries]
+kotlin-stdlib = { module = "org.jetbrains.kotlin:kotlin-stdlib", version.ref = "kotlin" }
+kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test", version.ref = "kotlin" }
+kotlin-test-junit = { module = "org.jetbrains.kotlin:kotlin-test-junit", version.ref = "kotlin" }
+
+kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
+kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
+kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
+
+kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinxSerialization" }
+kotlinx-serialization-core = { module = "org.jetbrains.kotlinx:kotlinx-serialization-core", version.ref = "kotlinxSerialization" }
+
+# --- AndroidX ------------------------------------------------------------
+androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "androidxCore" }
+androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "androidxActivity" }
+androidx-lifecycle-runtime-ktx = { module = "androidx.lifecycle:lifecycle-runtime-ktx", version.ref = "androidxLifecycle" }
+androidx-lifecycle-viewmodel-ktx = { module = "androidx.lifecycle:lifecycle-viewmodel-ktx", version.ref = "androidxLifecycle" }
+androidx-lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "androidxLifecycle" }
+androidx-lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "androidxLifecycle" }
+
+# Versions for these come from the Compose BOM platform dependency.
+androidx-compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
+androidx-compose-ui = { module = "androidx.compose.ui:ui" }
+androidx-compose-ui-graphics = { module = "androidx.compose.ui:ui-graphics" }
+androidx-compose-ui-tooling = { module = "androidx.compose.ui:ui-tooling" }
+androidx-compose-ui-tooling-preview = { module = "androidx.compose.ui:ui-tooling-preview" }
+androidx-compose-material3 = { module = "androidx.compose.material3:material3", version.ref = "material3" }
+# material3 no longer pulls the icon set transitively, so Mic/Send/Close need
+# an explicit declaration. The "extended" artifact is ~5MB of unused art.
+androidx-compose-material-icons-core = { module = "androidx.compose.material:material-icons-core" }
+# Filled.Mic / MicOff / GraphicEq live here, not in -core. Costs ~5MB of APK for
+# a handful of glyphs — swap for a hand-drawn mic canvas if the size matters.
+androidx-compose-material-icons-extended = { module = "androidx.compose.material:material-icons-extended" }
+
+timber = { module = "com.jakewharton.timber:timber", version.ref = "timber" }
+
+# --- LiteRT-LM (on-device LLM runtime) ----------------------------------
+# Google AI Edge's successor to MediaPipe LLM Inference (which is
+# deprecated/maintenance-only). Kotlin-first, and the only Android runtime
+# that exposes a first-class GOOGLE_TENSOR backend plus native tool calling.
+litertlm-android = { module = "com.google.ai.edge.litertlm:litertlm-android", version.ref = "litertlm" }
+
+gson = { module = "com.google.code.gson:gson", version.ref = "gson" }
+# litertlm-android 0.18.0 depends on kotlin-reflect at compile scope.
+kotlin-reflect = { module = "org.jetbrains.kotlin:kotlin-reflect", version.ref = "kotlin" }
+
+junit = { module = "junit:junit", version.ref = "junit" }
+truth = { module = "com.google.truth:truth", version.ref = "truth" }
+robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
+androidx-test-core = { module = "androidx.test:core", version.ref = "androidxTest" }
+
+[plugins]
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+android-application = { id = "com.android.application", version.ref = "agp" }
+android-library = { id = "com.android.library", version.ref = "agp" }

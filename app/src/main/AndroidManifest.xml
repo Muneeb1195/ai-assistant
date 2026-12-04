@@ -1,0 +1,126 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!--
+      Normal permissions, granted at install.
+    -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+
+    <!--
+      Setting an alarm is delegated with `Intent.ACTION_SET_ALARM` to Clock's
+      `com.android.deskclock.HandleSetApiCalls`, and that activity is guarded by
+      **`com.android.alarm.permission.SET_ALARM`** — declared by the `android`
+      package and `prot=normal`, so it is granted at install.
+
+      This used to declare `android.permission.SET_ALARM`, which does not exist:
+      the name is right but the prefix is wrong, so the request was silently
+      ignored and "set an alarm for 7am" died with `SecurityException: Permission
+      Denial: starting Intent { act=android.intent.action.SET_ALARM ... } requires
+      com.android.alarm.permission.SET_ALARM`. The feature looked broken rather
+      than denied, which is exactly why it was reported as "didn't work".
+
+      SCHEDULE_EXACT_ALARM is declared as well because it governs whether an alarm
+      the assistant sets for the user may fire exactly; it is an app-op the user
+      can revoke from Settings > Alarms & reminders, so MainActivity.launchDelegated
+      catches SecurityException rather than trusting the declaration.
+    -->
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+
+    <!--
+      Runtime-permission prompted from AssistantActivity, after the role is
+      already granted. The gesture opens the assistant *before* the prompt, so
+      the typed field has to work from the very first launch.
+    -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <!--
+      Weather needs both of these, and neither is a secret capability.
+      INTERNET is normal (granted at install): it carries the Open-Meteo
+      request, which needs no key and no sign-up. ACCESS_COARSE_LOCATION is
+      dangerous (runtime grant): without it there is nothing to forecast
+      *for*, so the weather tool reports that honestly instead of guessing.
+      City-level accuracy is enough for a forecast, so fine location is
+      deliberately not requested.
+    -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+
+    <!--
+      Normal permission, granted at install. Needed to *read* the radio state
+      (so the tool can say "already off") and, once this app is enrolled as
+      device owner, to *write* it via WifiManager.setWifiEnabled — the only
+      toggle path Android leaves open (deprecated no-op for normal apps since
+      API 29; device owner exempt). Without enrolment the tool keeps opening
+      the Wi-Fi panel.
+    -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+
+    <!--
+      Contact names, for recognising who the user means. Two uses, both
+      on-device and both needing the names but nothing else:
+      1. `RecognizerIntent.EXTRA_BIASING_STRINGS`, so the recogniser prefers
+         the right spelling before it emits text (the primary fix for
+         misheard proper nouns);
+      2. `NameMatcher`, which picks a lower-ranked hypothesis that names
+         someone when the top one names nobody.
+      Runtime permission: requested only when the user speaks a command that
+      could name a person, never at first launch.
+    -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+
+    <!--
+      A phone is not required, but a microphone obviously is. Without this the
+      Store — and the user — filters the app off their tablet.
+    -->
+    <uses-feature
+        android:name="android.hardware.microphone"
+        android:required="true" />
+
+    <application
+        android:name=".AssistantApplication"
+        android:allowBackup="true"
+        android:enableOnBackInvokedCallback="true"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Assistant"
+        tools:targetApi="33">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:theme="@style/Theme.Assistant">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!--
+          Device-admin component for the Device Owner route to a silent Wi-Fi
+          toggle (see AssistantDeviceAdminReceiver). Not exported: enrolment is
+          over USB via `dpm set-device-owner`, never from another app. Until
+          enrolment happens this receiver does nothing and the Wi-Fi tool keeps
+          opening the panel.
+        -->
+        <receiver
+            android:name=".AssistantDeviceAdminReceiver"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_DEVICE_ADMIN"
+            android:exported="false">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/device_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+
+    </application>
+
+</manifest>

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  RecognitionService metadata. The platform reads `settingsActivity` and
+  `troubleshootingInstructions` from here; neither is load-bearing for
+  qualification, and both are honest "not yet" for Phase 2.
+
+  The root element MUST be `<recognition-service>`, NOT `<recognition_service>`
+  (hyphens are the platform's convention): `RecognitionServiceInfo` parses this
+  XML by tag name and rejects it outright otherwise, which is what produced the
+  boot-time `Parse error in getAvailableServices: No android.speech meta-data
+  for com.assistant` warning.
+-->
+<recognition-service xmlns:android="http://schemas.android.com/apk/res/android" />

@@ -1,0 +1,31 @@
+# Gradle & Kotlin
+.gradle/
+.kotlin/
+build/
+**/build/
+*.hprof
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+
+# Local environment
+local.properties
+*.jks
+*.keystore
+
+# Build artifacts
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# OS / Scratch
+.DS_Store
+Thumbs.db
+*.bak
+*.swp
+*~

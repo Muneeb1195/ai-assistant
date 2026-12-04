@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <!--
+      Platform theme, not AppCompat/Material-Components. Compose themes itself
+      via :core:designsystem; this only needs to be a no-action-bar starting point
+      so there's no flash of a second UI system before the first frame.
+
+      There is no Theme.DeviceDefault.DayNight.NoActionBar in the platform (the
+      DayNight family only ships a base variant), so the action bar is removed
+      with window attributes instead.
+    -->
+    <style name="Theme.Assistant" parent="android:Theme.DeviceDefault.DayNight">
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+
+</resources>

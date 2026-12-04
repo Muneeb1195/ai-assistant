@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!--
+      Package visibility (API 30+) for the assistant's own speech path.
+      AssistantRecognitionService forwards to the device recognizer by
+      resolving every installed RecognitionService and picking the best one
+      that isn't itself; without this block that query is empty by default on
+      Android 11+ and the assistant would be mute.
+    -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
+
+    <!--
+      Phase 4 will move the actual toggling into the opt-in AccessibilityService.
+      Phase 2 opens the right settings panel instead, which is honest.
+    -->
+    <uses-permission
+        android:name="android.permission.MODIFY_AUDIO_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+
+    <application>
+
+        <!--
+          The assistant itself. BIND_VOICE_INTERACTION is signature|privileged,
+          so only the system can bind us — which is exactly the point: the role
+          grant and the gesture both arrive as the system.
+
+          The android.voice_interaction meta-data is what makes this a *real*
+          assistant rather than an app with ambitions. AssistantRoleBehavior
+          refuses any VoiceInteractionService whose metadata is missing
+          sessionService, recognitionService or supportsAssist, and without the
+          role the gesture never reaches us. See res/xml/voice_interaction.xml.
+        -->
+        <service
+            android:name=".AssistantVoiceInteractionService"
+            android:directBootAware="true"
+            android:exported="true"
+            android:label="@string/assistant_name"
+            android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.voice_interaction"
+                android:resource="@xml/voice_interaction" />
+        </service>
+
+        <!--
+          Produced by the service above, one per activation. Guarded by the
+          same BIND_VOICE_INTERACTION for the same reason.
+        -->
+        <service
+            android:name=".AssistantSessionService"
+            android:directBootAware="true"
+            android:exported="true"
+            android:label="@string/assistant_name"
+            android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionSessionService" />
+            </intent-filter>
+        </service>
+
+        <!--
+          Our own recognizer. It forwards to the device's built-in recognizer
+          (preferring Google's on a Pixel) rather than shipping or training a
+          model, which is what keeps the launch build small and honest.
+
+          BIND_RECOGNITION_SERVICE is signature|privileged, so only the system
+          can bind us — there is no path for another app to drive our mic.
+        -->
+        <service
+            android:name=".speech.AssistantRecognitionService"
+            android:directBootAware="true"
+            android:exported="true"
+            android:label="@string/assistant_name"
+            android:permission="android.permission.BIND_RECOGNITION_SERVICE">
+            <intent-filter>
+                <action android:name="android.speech.RecognitionService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.speech.RecognitionService.SERVICE_META_DATA"
+                android:resource="@xml/recognition_service" />
+        </service>
+
+        <!--
+          The surface. AssistantSession hands off to this activity via
+          startAssistantActivity + hide(), because a session window cannot host
+          a keyboard, a runtime permission prompt, or a ViewModel lifecycle.
+
+          excludeFromRecents + taskAffinity="" keep it out of the recents list
+          and stop a second copy of the assistant task from appearing.
+        -->
+        <activity
+            android:name=".AssistantActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:label="@string/assistant_name"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Assistant.Session" />
+
+    </application>
+
+</manifest>

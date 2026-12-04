@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Minimal device-admin metadata, following the official DeviceAdminReceiver
+     sample. The single policy below is declared, never used: no lock, wipe or
+     password API is called anywhere. It exists so `dpm set-device-owner` finds
+     a valid admin component; Device Owner status itself is what exempts
+     `WifiManager.setWifiEnabled` from the API-29 no-op. -->
+<device-admin xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-policies>
+        <limit-password />
+    </uses-policies>
+</device-admin>

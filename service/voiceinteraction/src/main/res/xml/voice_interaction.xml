@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Metadata for the VoiceInteractionService. All three attributes are REQUIRED.
+
+  AOSP's AssistantRoleBehavior.isAssistantVoiceInteractionService() rejects a
+  service that is missing any of them, which makes the package ineligible for
+  ROLE_ASSISTANT — and an assistant that cannot hold that role never receives
+  the gesture. The exact check:
+
+      if (sessionService == null || recognitionService == null || !supportsAssist) {
+          return false;
+      }
+
+  `supportsAssist` is true because AssistantSession implements onHandleAssist.
+  `recognitionService` points at our own delegating recognizer, which forwards
+  to the device recognizer while forcing EXTRA_PREFER_OFFLINE. Without an owned
+  recognizer we would depend on whichever app happens to own the system
+  recognizer, and "works offline" would be a promise we can't keep.
+-->
+<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:recognitionService="com.assistant.voiceinteraction.speech.AssistantRecognitionService"
+    android:sessionService="com.assistant.voiceinteraction.AssistantSessionService"
+    android:supportsAssist="true" />

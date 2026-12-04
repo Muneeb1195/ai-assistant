@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  A 24dp-grid mic glyph on the 108dp adaptive-icon canvas. The inner 72dp
+  "safe zone" is what matters: everything outside it gets cropped by round
+  launcher masks, and assistants get launched from a lot of masks.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- mic capsule -->
+    <path
+        android:fillColor="#7FB3FF"
+        android:pathData="M54,30a7,7 0 0 1 7,7v19a7,7 0 0 1 -14,0V37a7,7 0 0 1 7,-7z" />
+
+    <!-- mic arc -->
+    <path
+        android:strokeColor="#7FB3FF"
+        android:strokeWidth="4"
+        android:fillColor="#00000000"
+        android:pathData="M41,52v8a13,13 0 0 0 26,0v-8" />
+
+    <!-- stand -->
+    <path
+        android:strokeColor="#7FB3FF"
+        android:strokeWidth="4"
+        android:fillColor="#00000000"
+        android:pathData="M54,73v9M45,82h18" />
+</vector>

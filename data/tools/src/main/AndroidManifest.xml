@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!--
+      Package visibility (API 30+). The tool layer resolves "open spotify" by
+      scanning launchable app labels, and refuses to claim a WhatsApp handoff
+      when WhatsApp isn't installed. Both need an explicit declaration.
+
+      The third one is load-bearing for the assistant's own ASR: without it
+      `queryIntentServices` for RecognitionService returns nothing on Android
+      11+, and AssistantRecognitionService would never find a recognizer to
+      delegate to.
+    -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <package android:name="com.whatsapp" />
+        <package android:name="com.whatsapp.w4b" />
+    </queries>
+
+    <!--
+      Phase 4 will move the actual toggling into the opt-in AccessibilityService.
+      Phase 2 opens the right settings panel instead, which is honest.
+    -->
+    <uses-permission
+        android:name="android.permission.MODIFY_AUDIO_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+
+</manifest>
