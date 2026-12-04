@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -39,6 +40,7 @@ class MainActivity : ComponentActivity() {
     private val initialPermissions =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             viewModel.markInitialPermissionsPrompted()
+            viewModel.refreshContacts()
         }
 
     private val micPermission =
@@ -57,6 +59,9 @@ class MainActivity : ComponentActivity() {
             lastPermissionRetryUtterance = null
             lastRequestedPermission = null
             viewModel.consumePendingPermission(granted = granted, retryUtterance = retry)
+            if (granted && perm == Manifest.permission.READ_CONTACTS) {
+                viewModel.refreshContacts()
+            }
             if (!granted && perm != null && !shouldShowRequestPermissionRationale(perm)) {
                 openAppSettings()
             }
@@ -74,6 +79,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             AssistantTheme {
                 val state by viewModel.state.collectAsStateWithLifecycle()
+
+                BackHandler(enabled = state.canNavigateBack) {
+                    viewModel.navigateBack()
+                }
 
                 val pending = state.pendingIntent
                 LaunchedEffect(pending?.id) {
@@ -134,7 +143,7 @@ class MainActivity : ComponentActivity() {
 
                         AppDestination.MODELS -> ModelsScreen(
                             state = state,
-                            onBack = { viewModel.navigate(AppDestination.HOME) },
+                            onBack = { viewModel.navigateBack() },
                             onSelectProvider = viewModel::selectProvider,
                             onImportModel = { modelFilePicker.launch(arrayOf("*/*")) },
                             onDownloadCatalog = viewModel::downloadCatalogModel,
@@ -149,7 +158,7 @@ class MainActivity : ComponentActivity() {
 
                         AppDestination.SETTINGS -> SettingsScreen(
                             state = state,
-                            onBack = { viewModel.navigate(AppDestination.HOME) },
+                            onBack = { viewModel.navigateBack() },
                             onEnableAssistant = ::requestAssistantRole,
                             onTryOverlay = ::openSession,
                             onOpenModels = { viewModel.navigate(AppDestination.MODELS) },
@@ -173,6 +182,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshRole()
+        viewModel.refreshContacts()
     }
 
     override fun onStop() {

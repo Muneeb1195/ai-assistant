@@ -205,6 +205,7 @@ class OpenApiToolBridge(
         when (val outcome = executor.execute(com.assistant.model.ToolCall(definition.id, args))) {
             is ToolOutcome.Done -> okJson(outcome.message)
             is ToolOutcome.PermissionRequired -> errorJson("permission_required", outcome.message)
+            is ToolOutcome.Disambiguate -> errorJson("disambiguate", outcome.prompt)
             // Reaching this arm means a Delegate intent is about to be DISCARDED:
             // the model is told the tool succeeded, but nothing ever fires the
             // Intent, so "set an alarm" reports success and does nothing — exactly

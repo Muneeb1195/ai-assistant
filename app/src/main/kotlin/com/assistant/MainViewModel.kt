@@ -1,9 +1,13 @@
 package com.assistant
 
+import android.Manifest
 import android.app.Application
 import android.app.role.RoleManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.ContactsContract
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.assistant.data.ConversationHistoryStore
@@ -33,6 +37,7 @@ import com.assistant.voiceinteraction.AssistantRuntime
 import com.assistant.voiceinteraction.pipeline.CommandPipeline
 import com.assistant.voiceinteraction.pipeline.CommandResult
 import com.assistant.voiceinteraction.pipeline.PipelineEvent
+import com.assistant.voiceinteraction.speech.NameMatcher
 import com.assistant.voiceinteraction.speech.SentenceChunker
 import com.assistant.voiceinteraction.speech.SpeechError
 import com.assistant.voiceinteraction.speech.SpeechInput
@@ -69,7 +74,7 @@ data class TransferProgressUi(
 )
 
 data class MainUiState(
-    val destination: AppDestination = AppDestination.HOME,
+    val backStack: List<AppDestination> = listOf(AppDestination.HOME),
     val roleGranted: Boolean = false,
     val roleAvailable: Boolean = true,
     val toolCount: Int = 0,
@@ -95,7 +100,10 @@ data class MainUiState(
     val benchResult: String = "",
     val pendingIntent: PendingIntentLaunch? = null,
     val pendingPermission: PendingPermissionRequest? = null,
-)
+) {
+    val destination: AppDestination get() = backStack.lastOrNull() ?: AppDestination.HOME
+    val canNavigateBack: Boolean get() = backStack.size > 1 || exchanges.isNotEmpty()
+}
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -117,6 +125,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var nextExchangeId = 1L
     private var activeTurnJob: Job? = null
     private var transferJob: Job? = null
+    @Volatile
+    private var contactNames: List<String> = emptyList()
 
     private val speechOutput = SpeechOutput(
         context = application,
@@ -129,6 +139,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         context = application,
         onPartial = { p -> _state.value = _state.value.copy(partial = p) },
         onFinal = ::submit,
+        refine = { hypotheses ->
+            val names = contactNames
+            if (names.isEmpty()) null else NameMatcher(names).correct(hypotheses)
+        },
+        biasingStrings = { contactNames },
         onError = ::onSpeechError,
         onListeningChanged = { listening ->
             _state.value = _state.value.copy(
@@ -164,16 +179,77 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         refreshHistory()
         refreshInstalledModels()
+        refreshContacts()
     }
 
     fun navigate(destination: AppDestination) {
-        _state.value = _state.value.copy(destination = destination, statusBanner = null)
+        val current = _state.value.backStack
+        val nextStack = when {
+            destination == AppDestination.HOME -> listOf(AppDestination.HOME)
+            current.lastOrNull() == destination -> current
+            else -> current + destination
+        }
+        _state.value = _state.value.copy(backStack = nextStack, statusBanner = null)
         if (destination == AppDestination.MODELS) {
             refreshInstalledModels()
             refreshAiCoreStatus()
         }
         if (destination == AppDestination.SETTINGS) {
             refreshVoices()
+        }
+    }
+
+    /**
+     * Hierarchical back navigation:
+     * 1. Pop sub-screens (Models / Settings) back to the previous destination.
+     * 2. From an active chat on Home, return to the fresh Home hero screen.
+     * 3. Return `false` on empty Home so the system exits the activity.
+     */
+    fun navigateBack(): Boolean {
+        val current = _state.value.backStack
+        if (current.size > 1) {
+            val popped = current.dropLast(1)
+            _state.value = _state.value.copy(backStack = popped, statusBanner = null)
+            return true
+        }
+        if (_state.value.exchanges.isNotEmpty()) {
+            newConversation()
+            return true
+        }
+        return false
+    }
+
+    fun refreshContacts() {
+        val app = getApplication<Application>()
+        if (ContextCompat.checkSelfPermission(app, Manifest.permission.READ_CONTACTS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            contactNames = emptyList()
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val names = LinkedHashSet<String>()
+            val projection = arrayOf(ContactsContract.Contacts.DISPLAY_NAME_PRIMARY)
+            try {
+                app.contentResolver.query(
+                    ContactsContract.Contacts.CONTENT_URI,
+                    projection,
+                    "${ContactsContract.Contacts.DISPLAY_NAME_PRIMARY} IS NOT NULL",
+                    null,
+                    "${ContactsContract.Contacts.TIMES_CONTACTED} DESC",
+                )?.use { cursor ->
+                    val nameIdx = cursor.getColumnIndex(ContactsContract.Contacts.DISPLAY_NAME_PRIMARY)
+                    if (nameIdx >= 0) {
+                        while (cursor.moveToNext() && names.size < MAX_BIASED_CONTACTS) {
+                            val name = cursor.getString(nameIdx)?.trim()
+                            if (!name.isNullOrEmpty()) names += name
+                        }
+                    }
+                }
+            } catch (_: SecurityException) {
+                // Permission revoked mid-query.
+            }
+            contactNames = names.toList()
         }
     }
 
@@ -327,7 +403,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.value = _state.value.copy(
             activeConversationId = UUID.randomUUID().toString(),
             exchanges = emptyList(),
-            destination = AppDestination.HOME,
+            backStack = listOf(AppDestination.HOME),
         )
     }
 
@@ -348,7 +424,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.value = _state.value.copy(
             activeConversationId = saved.id,
             exchanges = restored,
-            destination = AppDestination.HOME,
+            backStack = listOf(AppDestination.HOME),
         )
     }
 
@@ -685,5 +761,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         speechInput.release()
         speechOutput.release()
         super.onCleared()
+    }
+
+    private companion object {
+        const val MAX_BIASED_CONTACTS = 200
     }
 }

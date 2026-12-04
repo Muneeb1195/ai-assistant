@@ -150,14 +150,51 @@ class IntentToolExecutor(
 
     // ---- calls, navigation, messaging -----------------------------------
 
-    private fun dial(call: ToolCall): ToolOutcome {
+    /** Test seam for contact resolution without a live ContactsProvider. */
+    internal var contactLookup: (String) -> ContactLookupResult = { query ->
+        ContactResolver.lookup(context, query)
+    }
+
+    private suspend fun lookupRecipientOrOutcome(
+        toolId: String,
+        rawRecipient: String,
+        actionVerb: String,
+    ): Any {
+        if (rawRecipient.isPhoneNumber()) {
+            val normalized = ContactResolver.normalizePhone(rawRecipient)
+            return ContactEntry(displayName = rawRecipient, phoneNumber = normalized)
+        }
+        return when (val res = withContext(Dispatchers.IO) { contactLookup(rawRecipient) }) {
+            is ContactLookupResult.Resolved -> res.contact
+            is ContactLookupResult.Ambiguous -> ToolOutcome.Disambiguate(
+                toolId = toolId,
+                slotName = "recipient",
+                prompt = "Which $rawRecipient did you want to $actionVerb?",
+                options = res.candidates.take(4).map { it.displayName } + "Cancel",
+            )
+            is ContactLookupResult.NotFound -> ToolOutcome.Failed(
+                toolId,
+                "I couldn't find $rawRecipient in your contacts",
+            )
+            ContactLookupResult.PermissionMissing -> ToolOutcome.PermissionRequired(
+                toolId = toolId,
+                permission = android.Manifest.permission.READ_CONTACTS,
+                message = "Allow contacts access so I can find $rawRecipient",
+            )
+        }
+    }
+
+    private suspend fun dial(call: ToolCall): ToolOutcome {
         val recipient = call.text("recipient")
             ?: return ToolOutcome.Failed("call.dial", "No recipient was resolved")
+        val resolved = lookupRecipientOrOutcome("call.dial", recipient, "call")
+        if (resolved is ToolOutcome) return resolved
+        val contact = resolved as ContactEntry
         // ACTION_DIAL, never ACTION_CALL: the user confirms in the phone app, so
         // we need no CALL_PHONE permission and can never dial by accident.
-        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(recipient)}"))
+        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(contact.phoneNumber)}"))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return ToolOutcome.Delegate("call.dial", intent, "Calling $recipient")
+        return ToolOutcome.Delegate("call.dial", intent, "Calling ${contact.displayName}")
     }
 
     private fun navigate(call: ToolCall): ToolOutcome {
@@ -176,16 +213,19 @@ class IntentToolExecutor(
         return ToolOutcome.Delegate("navigation.start", intent, "Directions to $destination")
     }
 
-    private fun sms(call: ToolCall): ToolOutcome {
+    private suspend fun sms(call: ToolCall): ToolOutcome {
         val recipient = call.text("recipient")
             ?: return ToolOutcome.Failed("message.sms", "No recipient was resolved")
         val body = call.text("body")
             ?: return ToolOutcome.Failed("message.sms", "No message was resolved")
-        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${Uri.encode(recipient)}")).apply {
+        val resolved = lookupRecipientOrOutcome("message.sms", recipient, "text")
+        if (resolved is ToolOutcome) return resolved
+        val contact = resolved as ContactEntry
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${Uri.encode(contact.phoneNumber)}")).apply {
             putExtra(EXTRA_SMS_BODY, body)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        return ToolOutcome.Delegate("message.sms", intent, "Texting $recipient")
+        return ToolOutcome.Delegate("message.sms", intent, "Texting ${contact.displayName}")
     }
 
     private suspend fun whatsapp(call: ToolCall): ToolOutcome {
@@ -197,13 +237,15 @@ class IntentToolExecutor(
         val target = firstInstalled(WHATSAPP, WHATSAPP_BUSINESS)
             ?: return ToolOutcome.Failed("message.whatsapp", "WhatsApp isn't installed")
 
-        // Only `phone` + `text` are public on the whatsapp:// scheme. A phone
-        // number gives a straight handoff; a name gives a pre-filled picker.
+        val resolved = lookupRecipientOrOutcome("message.whatsapp", recipient, "message on WhatsApp")
+        if (resolved is ToolOutcome) return resolved
+        val contact = resolved as ContactEntry
+
+        val digits = ContactResolver.whatsappDigits(contact.phoneNumber)
         val query = buildString {
             append("whatsapp://send?")
-            if (recipient.isPhoneNumber()) {
-                append("phone=${Uri.encode(recipient)}")
-                append("&")
+            if (digits.isNotBlank()) {
+                append("phone=${Uri.encode(digits)}&")
             }
             append("text=${Uri.encode(body)}")
         }
@@ -211,7 +253,7 @@ class IntentToolExecutor(
             setPackage(target)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        return ToolOutcome.Delegate("message.whatsapp", intent, "Opening WhatsApp")
+        return ToolOutcome.Delegate("message.whatsapp", intent, "Messaging ${contact.displayName} on WhatsApp")
     }
 
     // ---- apps ------------------------------------------------------------

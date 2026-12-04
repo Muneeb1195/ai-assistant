@@ -1,5 +1,6 @@
 package com.assistant.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -86,6 +87,10 @@ fun MainScreen(
     val scope = rememberCoroutineScope()
     var draft by remember { mutableStateOf("") }
     var dismissedRoleBanner by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = drawerState.isOpen) {
+        scope.launch { drawerState.close() }
+    }
 
     ModalNavigationDrawer(
         drawerState = drawerState,

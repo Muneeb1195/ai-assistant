@@ -40,7 +40,7 @@ import java.util.Locale
  * not be. Spelling that the recogniser got wrong is fixed **before** it reaches this
  * class, via `RecognizerIntent.EXTRA_BIASING_STRINGS` — not by guessing after the fact.
  */
-internal class NameMatcher(
+class NameMatcher(
     private val candidates: List<String>,
 ) {
 

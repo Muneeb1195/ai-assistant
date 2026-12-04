@@ -63,10 +63,12 @@ internal class NaturalIntentMatcher(private val clock: Clock = Clock.SYSTEM) {
         // 9. Time / Date / Battery
         matchTimeDateBattery(normalized, words)?.let { return it }
 
-        // 10. Calls & Navigation & Web Search
+        // 10. Messaging, Calls, Navigation, Web Search & App Launch
+        matchMessage(normalized, words)?.let { return it }
         matchCall(normalized, words)?.let { return it }
         matchNavigation(normalized, words)?.let { return it }
         matchSearch(normalized, words)?.let { return it }
+        matchOpenApp(normalized, words)?.let { return it }
 
         // 11. Embedded arithmetic ("what's 12 times 9 plus 4")
         matchEmbeddedMath(normalized)?.let { return it }
@@ -290,7 +292,56 @@ internal class NaturalIntentMatcher(private val clock: Clock = Clock.SYSTEM) {
         return null
     }
 
-    // ---- 10. Calls / Navigation / Search -----------------------------------
+    // ---- 10. Messaging / Calls / Navigation / Search / Apps ---------------
+
+    private fun matchMessage(n: NormalizedText, words: Set<String>): ResolvedIntent? {
+        val isWa = "whatsapp" in words || "wa" in words
+        val hasMsgCue = isWa || words.any { it in setOf("text", "sms", "message") }
+        if (!hasMsgCue) return null
+
+        val toolId = if (isWa) "message.whatsapp" else "message.sms"
+
+        // "send a message to Ali saying hello" / "message Ali on whatsapp I'm outside"
+        val toSaying = Regex(
+            """(?:send\s+(?:a\s+)?(?:whatsapp\s+|wa\s+)?(?:message|text|sms)\s+to|(?:text|message|whatsapp)\s+)(?:my\s+)?(.+?)(?:\s+on\s+whatsapp)?\s+(?:saying|that|to\s+say)\s+(.+)$""",
+        ).find(n.text)
+        if (toSaying != null) {
+            val rg = toSaying.groups[1] ?: return null
+            val bg = toSaying.groups[2] ?: return null
+            val recipient = n.original(rg.range.first, rg.range.last + 1).trim()
+            val body = n.original(bg.range.first, bg.range.last + 1).trim()
+            if (recipient.isNotBlank() && body.isNotBlank()) {
+                return action(toolId, "natural/message", mapOf("recipient" to Arg.Text(recipient), "body" to Arg.Text(body)))
+            }
+        }
+
+        // "send Ali a message" / "send a text to Ali" -> clarify body
+        val recipientOnly = Regex(
+            """(?:send\s+(?:a\s+)?(?:whatsapp\s+|wa\s+)?(?:message|text|sms)\s+to|send\s+(?:my\s+)?(\S+(?:\s+\S+)?)\s+a\s+(?:whatsapp\s+)?(?:message|text|sms)|(?:text|message|whatsapp)\s+(?:my\s+)?(\S+(?:\s+\S+)?))$""",
+        ).find(n.text)
+        if (recipientOnly != null) {
+            val g = recipientOnly.groups[1] ?: recipientOnly.groups[2]
+            val recipient = g?.let { n.original(it.range.first, it.range.last + 1).trim() }
+                ?: n.text.substringAfter(" to ").trim()
+            if (recipient.isNotBlank() && recipient.split(' ').size <= 3) {
+                return ResolvedIntent.Clarify(
+                    partial = ToolCall(ToolId(toolId), mapOf("recipient" to Arg.Text(recipient))),
+                    missing = listOf("body"),
+                    tier = RoutingTier.DETERMINISTIC,
+                    ruleId = "natural/message-recipient-only",
+                )
+            }
+        }
+        return null
+    }
+
+    private fun matchOpenApp(n: NormalizedText, words: Set<String>): ResolvedIntent? {
+        val m = Regex("""\b(?:open|launch|start)\s+(?:up\s+)?(?:the\s+)?(.+?)(?:\s+app)?$""").find(n.text) ?: return null
+        val g = m.groups[1] ?: return null
+        val app = n.original(g.range.first, g.range.last + 1).trim()
+        if (app.isBlank() || app.split(' ').size > 3) return null
+        return action("app.open", "natural/app-open", mapOf("appName" to Arg.Text(app)))
+    }
 
     private fun matchCall(n: NormalizedText, words: Set<String>): ResolvedIntent? {
         val m = Regex("""\b(?:call|dial|ring)\s+(?:my\s+)?(.+)$""").find(n.text) ?: return null

@@ -46,6 +46,14 @@ sealed interface ToolOutcome {
         val message: String,
     ) : ToolOutcome
 
+    /** Multiple candidates matched a slot (e.g. two contacts named "Ali"); ask user to pick. */
+    data class Disambiguate(
+        override val toolId: String,
+        val slotName: String,
+        val prompt: String,
+        val options: List<String>,
+    ) : ToolOutcome
+
     /** Reached the tool and could not complete — usually a missing app. */
     data class Failed(
         override val toolId: String,

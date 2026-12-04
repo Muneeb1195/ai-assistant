@@ -1,5 +1,6 @@
 package com.assistant.voiceinteraction.pipeline
 
+import com.assistant.intent.ConversationContext
 import com.assistant.intent.FollowUpOutcome
 import com.assistant.intent.IntentResolver
 import com.assistant.intent.PendingClarification
@@ -69,12 +70,16 @@ class CommandPipeline(
     @Volatile
     private var pending: PendingClarification? = null
 
+    @Volatile
+    private var context: ConversationContext = ConversationContext.EMPTY
+
     fun clearPendingClarification() {
         pending = null
     }
 
     fun resetConversation() {
         pending = null
+        context = ConversationContext.EMPTY
         ai()?.resetConversation()
     }
 
@@ -110,17 +115,7 @@ class CommandPipeline(
                 }
                 is FollowUpOutcome.Resolved -> {
                     pending = null
-                    val outcome = executor.execute(followUp.action.call)
-                    emit(
-                        PipelineEvent.Finished(
-                            CommandResult.Handled(
-                                utterance = text,
-                                intent = followUp.action,
-                                outcome = outcome,
-                                spoken = spoken(followUp.action.call, outcome),
-                            )
-                        )
-                    )
+                    emit(PipelineEvent.Finished(executeAction(text, followUp.action)))
                     return@flow
                 }
                 is FollowUpOutcome.StillNeedsInput -> {
@@ -146,20 +141,10 @@ class CommandPipeline(
             }
         }
 
-        // 2. Fresh Tier 0 deterministic routing.
-        when (val intent = resolver.resolve(text)) {
+        // 2. Fresh Tier 0 deterministic routing (with multi-turn conversational context).
+        when (val intent = resolver.resolveWithContext(text, context)) {
             is ResolvedIntent.Action -> {
-                val outcome = executor.execute(intent.call)
-                emit(
-                    PipelineEvent.Finished(
-                        CommandResult.Handled(
-                            utterance = text,
-                            intent = intent,
-                            outcome = outcome,
-                            spoken = spoken(intent.call, outcome),
-                        )
-                    )
-                )
+                emit(PipelineEvent.Finished(executeAction(text, intent)))
             }
 
             is ResolvedIntent.Clarify -> {
@@ -238,10 +223,42 @@ class CommandPipeline(
         }
     }
 
+    private suspend fun executeAction(
+        utterance: String,
+        action: ResolvedIntent.Action,
+    ): CommandResult {
+        val outcome = executor.execute(action.call)
+        if (outcome is ToolOutcome.Disambiguate) {
+            val partial = action.call.copy(args = action.call.args - outcome.slotName)
+            pending = PendingClarification(
+                partial = partial,
+                missing = listOf(outcome.slotName),
+                ruleId = action.ruleId,
+            )
+            return CommandResult.NeedsInput(
+                utterance = utterance,
+                partial = partial,
+                missing = listOf(outcome.slotName),
+                prompt = outcome.prompt,
+                suggestions = outcome.options,
+            )
+        }
+        if (outcome is ToolOutcome.Done || outcome is ToolOutcome.Delegate) {
+            context = context.withTurn(action.call)
+        }
+        return CommandResult.Handled(
+            utterance = utterance,
+            intent = action,
+            outcome = outcome,
+            spoken = spoken(action.call, outcome),
+        )
+    }
+
     private fun spoken(call: ToolCall, outcome: ToolOutcome): String = when (outcome) {
         is ToolOutcome.Done -> outcome.message
         is ToolOutcome.Delegate -> outcome.message
         is ToolOutcome.PermissionRequired -> outcome.message
+        is ToolOutcome.Disambiguate -> outcome.prompt
         is ToolOutcome.Failed -> "I couldn't do that — ${outcome.reason}"
         is ToolOutcome.NotImplemented -> "I can't do that yet — ${outcome.reason}"
     }

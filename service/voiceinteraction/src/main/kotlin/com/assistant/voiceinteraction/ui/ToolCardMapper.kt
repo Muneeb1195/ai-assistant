@@ -71,6 +71,7 @@ object ToolCardMapper {
                 val subtitle = when (outcome) {
                     is ToolOutcome.Delegate -> "Handed off to app"
                     is ToolOutcome.PermissionRequired -> "Permission needed"
+                    is ToolOutcome.Disambiguate -> "Choose an option"
                     is ToolOutcome.Failed -> outcome.reason
                     is ToolOutcome.NotImplemented -> outcome.reason
                     is ToolOutcome.Done -> null

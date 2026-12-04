@@ -123,4 +123,54 @@ class CommandPipelineTest {
         assertThat(pipeline(ChatHandler(engine)).handle("   ")).isEqualTo(CommandResult.Ignored("   "))
         assertThat(engine.chats).isEqualTo(0)
     }
+
+    @Test
+    fun `disambiguation outcome turns into NeedsInput and resolves on selection`() = runBlocking {
+        val calls = mutableListOf<ToolCall>()
+        val disambiguatingExecutor = object : ToolExecutor {
+            override suspend fun execute(call: ToolCall): ToolOutcome {
+                calls += call
+                val recipient = (call.args["recipient"] as? Arg.Text)?.value
+                return if (recipient == "Ali") {
+                    ToolOutcome.Disambiguate(
+                        toolId = call.toolId.value,
+                        slotName = "recipient",
+                        prompt = "Which Ali did you want to message?",
+                        options = listOf("Ali Khan", "Ali Raza", "Cancel"),
+                    )
+                } else {
+                    ToolOutcome.Done(call.toolId.value, "Messaged $recipient")
+                }
+            }
+        }
+        val p = CommandPipeline(
+            resolver = IntentResolver(clock = clock),
+            executor = disambiguatingExecutor,
+        )
+
+        val first = p.handle("text Ali I am on my way")
+        assertThat(first).isInstanceOf(CommandResult.NeedsInput::class.java)
+        val needs = first as CommandResult.NeedsInput
+        assertThat(needs.suggestions).containsExactly("Ali Khan", "Ali Raza", "Cancel").inOrder()
+
+        val second = p.handle("Ali Raza")
+        assertThat(second).isInstanceOf(CommandResult.Handled::class.java)
+        val resolved = (second as CommandResult.Handled).intent.call
+        assertThat((resolved.args["recipient"] as Arg.Text).value).isEqualTo("Ali Raza")
+        assertThat((resolved.args["body"] as Arg.Text).value).isEqualTo("I am on my way")
+    }
+
+    @Test
+    fun `multi-turn conversation context resolves follow-up pronouns and toggles`() = runBlocking {
+        val p = pipeline()
+
+        val first = p.handle("turn on flashlight")
+        assertThat(first).isInstanceOf(CommandResult.Handled::class.java)
+
+        val second = p.handle("turn it off")
+        assertThat(second).isInstanceOf(CommandResult.Handled::class.java)
+        val call = (second as CommandResult.Handled).intent.call
+        assertThat(call.toolId.value).isEqualTo("device.flashlight")
+        assertThat((call.args["enabled"] as Arg.Bool).enabled).isFalse()
+    }
 }
