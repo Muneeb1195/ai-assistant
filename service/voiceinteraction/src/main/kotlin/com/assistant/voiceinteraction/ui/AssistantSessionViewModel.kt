@@ -4,7 +4,6 @@ import android.Manifest
 import android.app.Application
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.provider.ContactsContract
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -174,30 +173,12 @@ class AssistantSessionViewModel(application: Application) : AndroidViewModel(app
     fun refreshContacts() {
         if (!hasContactsPermission()) return
         viewModelScope.launch(Dispatchers.IO) {
-            contactNames = queryContactNames()
-        }
-    }
-
-    private fun queryContactNames(): List<String> {
-        return try {
-            val names = mutableListOf<String>()
-            getApplication<Application>().contentResolver.query(
-                ContactsContract.Contacts.CONTENT_URI,
-                arrayOf(ContactsContract.Contacts.DISPLAY_NAME),
-                null,
-                null,
-                null,
-            )?.use { cursor ->
-                val idx = cursor.getColumnIndex(ContactsContract.Contacts.DISPLAY_NAME)
-                if (idx >= 0) {
-                    while (cursor.moveToNext()) {
-                        cursor.getString(idx)?.let(names::add)
-                    }
-                }
-            }
-            capContactNames(names)
-        } catch (e: SecurityException) {
-            emptyList()
+            contactNames = capContactNames(
+                com.assistant.tools.ContactResolver.listDisplayNames(
+                    getApplication(),
+                    maxCount = MAX_CONTACT_NAMES,
+                ),
+            )
         }
     }
 

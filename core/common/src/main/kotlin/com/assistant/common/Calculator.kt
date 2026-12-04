@@ -44,7 +44,11 @@ object Calculator {
 
         // 1. Equations with "=" (linear / quadratic in 1 variable).
         if ('=' in trimmed) {
-            return solveEquation(trimmed)
+            return EquationSolver.solve(
+                raw = trimmed,
+                normalizeSide = ::normalizeEquationSide,
+                evalSide = ::evalWithVariable,
+            )
         }
 
         // 2. "what percent of 80 is 20" / "20 is what percent of 80"
@@ -145,75 +149,12 @@ object Calculator {
     private fun cleanNumber(raw: String): Double? =
         raw.trim().replace(Regex("[$£€,\\s]"), "").toDoubleOrNull()
 
-    private fun solveEquation(raw: String): Result {
-        val parts = raw.split('=')
-        if (parts.size != 2) return Result.Invalid
-        val lhsNorm = normalizeEquationSide(parts[0])
-        val rhsNorm = normalizeEquationSide(parts[1])
-        if (lhsNorm.isEmpty() || rhsNorm.isEmpty()) return Result.Invalid
-
-        // Find single-letter variable (excluding function names and constants e/pi).
-        val varName = findSingleVariable("$lhsNorm=$rhsNorm") ?: return Result.Invalid
-
-        fun f(x: Double): Double? {
-            return try {
-                val pL = Parser(lhsNorm, varName, x)
-                val lVal = pL.expression()
-                if (!pL.atEnd() || !lVal.isFinite()) return null
-                val pR = Parser(rhsNorm, varName, x)
-                val rVal = pR.expression()
-                if (!pR.atEnd() || !rVal.isFinite()) return null
-                lVal - rVal
-            } catch (_: Exception) {
-                null
-            }
-        }
-
-        val f0 = f(0.0) ?: return Result.Invalid
-        val f1 = f(1.0) ?: return Result.Invalid
-        val fNeg1 = f(-1.0) ?: return Result.Invalid
-        val f2 = f(2.0) ?: return Result.Invalid
-
-        // Fit f(x) = a*x^2 + b*x + c via finite differences, verify at x = 2.
-        val c = f0
-        val a = (f1 + fNeg1 - 2.0 * f0) / 2.0
-        val b = (f1 - fNeg1) / 2.0
-        val check2 = a * 4.0 + b * 2.0 + c
-        if (abs(check2 - f2) > 1e-5) return Result.Invalid
-
-        return if (abs(a) < 1e-9) {
-            if (abs(b) < 1e-9) {
-                if (abs(c) < 1e-9) Result.TextAnswer("$varName can be any number")
-                else Result.TextAnswer("That equation has no solution")
-            } else {
-                val root = -c / b
-                Result.TextAnswer("$varName = ${speak(root)}", root)
-            }
-        } else {
-            val disc = b * b - 4.0 * a * c
-            when {
-                disc < -1e-9 -> Result.TextAnswer("That equation has no real solutions")
-                abs(disc) <= 1e-9 -> {
-                    val root = -b / (2.0 * a)
-                    Result.TextAnswer("$varName = ${speak(root)}", root)
-                }
-                else -> {
-                    val sq = sqrt(disc)
-                    val r1 = (-b - sq) / (2.0 * a)
-                    val r2 = (-b + sq) / (2.0 * a)
-                    val sorted = listOf(r1, r2).sorted()
-                    Result.TextAnswer("$varName = ${speak(sorted[0])} or $varName = ${speak(sorted[1])}")
-                }
-            }
-        }
-    }
-
-    private fun findSingleVariable(expr: String): Char? {
-        // Strip known multi-letter function/constant tokens first.
-        val stripped = expr
-            .replace(Regex("""\b(?:sqrt|cbrt|asin|acos|atan|sin|cos|tan|log|ln|abs|round|floor|ceil|pi|mod|rad)\b"""), "")
-        val vars = stripped.filter { it.isLetter() }.toSet()
-        return if (vars.size == 1) vars.first() else null
+    private fun evalWithVariable(expr: String, variable: Char, value: Double): Double? = try {
+        val parser = Parser(expr, variable, value)
+        val res = parser.expression()
+        if (parser.atEnd() && res.isFinite()) res else null
+    } catch (_: Exception) {
+        null
     }
 
     // ---- Normalization -----------------------------------------------------

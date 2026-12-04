@@ -55,7 +55,7 @@ object ContactResolver {
                 projection,
                 null,
                 null,
-                "${ContactsContract.CommonDataKinds.Phone.IS_SUPER_PRIMARY} DESC, ${ContactsContract.CommonDataKinds.Phone.TIMES_CONTACTED} DESC",
+                "${ContactsContract.CommonDataKinds.Phone.IS_SUPER_PRIMARY} DESC, ${ContactsContract.CommonDataKinds.Phone.STARRED} DESC",
             )?.use { cursor ->
                 val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
                 val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
@@ -77,6 +77,38 @@ object ContactResolver {
             return emptyList()
         }
         return byName.values.toList()
+    }
+
+    /**
+     * Queries distinct contact display names (starred first) for speech-recognition biasing.
+     * Returns an empty list if `READ_CONTACTS` is not granted.
+     */
+    fun listDisplayNames(context: Context, maxCount: Int = 200): List<String> {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            return emptyList()
+        }
+        val names = LinkedHashSet<String>()
+        try {
+            context.contentResolver.query(
+                ContactsContract.Contacts.CONTENT_URI,
+                arrayOf(ContactsContract.Contacts.DISPLAY_NAME_PRIMARY),
+                "${ContactsContract.Contacts.DISPLAY_NAME_PRIMARY} IS NOT NULL",
+                null,
+                "${ContactsContract.Contacts.STARRED} DESC, ${ContactsContract.Contacts.DISPLAY_NAME_PRIMARY} ASC",
+            )?.use { cursor ->
+                val idx = cursor.getColumnIndex(ContactsContract.Contacts.DISPLAY_NAME_PRIMARY)
+                if (idx >= 0) {
+                    while (cursor.moveToNext() && names.size < maxCount) {
+                        cursor.getString(idx)?.trim()?.takeIf { it.isNotEmpty() }?.let(names::add)
+                    }
+                }
+            }
+        } catch (_: SecurityException) {
+            return emptyList()
+        }
+        return names.toList()
     }
 
     /** Pure JVM matching logic — unit-testable without Android ContactsProvider. */

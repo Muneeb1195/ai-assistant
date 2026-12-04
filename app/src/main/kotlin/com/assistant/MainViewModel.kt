@@ -1,13 +1,9 @@
 package com.assistant
 
-import android.Manifest
 import android.app.Application
 import android.app.role.RoleManager
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.provider.ContactsContract
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.assistant.data.ConversationHistoryStore
@@ -31,6 +27,7 @@ import com.assistant.llm.model.ModelManager
 import com.assistant.llm.model.ModelTransferEvent
 import com.assistant.model.RoutingTier
 import com.assistant.platform.AndroidClock
+import com.assistant.tools.ContactResolver
 import com.assistant.tools.IntentToolExecutor
 import com.assistant.tools.QuickWebClient
 import com.assistant.tools.ToolOutcome
@@ -47,6 +44,7 @@ import com.assistant.voiceinteraction.speech.VoiceOption
 import com.assistant.voiceinteraction.ui.AssistantStatus
 import com.assistant.voiceinteraction.ui.Exchange
 import com.assistant.voiceinteraction.ui.OutcomeKind
+import com.assistant.voiceinteraction.ui.PendingIntentLaunch
 import com.assistant.voiceinteraction.ui.PendingPermissionRequest
 import com.assistant.voiceinteraction.ui.ToolCardMapper
 import java.io.File
@@ -61,11 +59,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 enum class AppDestination { HOME, MODELS, SETTINGS }
-
-data class PendingIntentLaunch(
-    val intent: Intent,
-    val id: Long,
-)
 
 data class TransferProgressUi(
     val label: String,
@@ -224,36 +217,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshContacts() {
-        val app = getApplication<Application>()
-        if (ContextCompat.checkSelfPermission(app, Manifest.permission.READ_CONTACTS)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            contactNames = emptyList()
-            return
-        }
         viewModelScope.launch(Dispatchers.IO) {
-            val names = LinkedHashSet<String>()
-            val projection = arrayOf(ContactsContract.Contacts.DISPLAY_NAME_PRIMARY)
-            try {
-                app.contentResolver.query(
-                    ContactsContract.Contacts.CONTENT_URI,
-                    projection,
-                    "${ContactsContract.Contacts.DISPLAY_NAME_PRIMARY} IS NOT NULL",
-                    null,
-                    "${ContactsContract.Contacts.TIMES_CONTACTED} DESC",
-                )?.use { cursor ->
-                    val nameIdx = cursor.getColumnIndex(ContactsContract.Contacts.DISPLAY_NAME_PRIMARY)
-                    if (nameIdx >= 0) {
-                        while (cursor.moveToNext() && names.size < MAX_BIASED_CONTACTS) {
-                            val name = cursor.getString(nameIdx)?.trim()
-                            if (!name.isNullOrEmpty()) names += name
-                        }
-                    }
-                }
-            } catch (_: SecurityException) {
-                // Permission revoked mid-query.
-            }
-            contactNames = names.toList()
+            contactNames = ContactResolver.listDisplayNames(getApplication())
         }
     }
 
@@ -766,9 +731,5 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         speechInput.release()
         speechOutput.release()
         super.onCleared()
-    }
-
-    private companion object {
-        const val MAX_BIASED_CONTACTS = 200
     }
 }

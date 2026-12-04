@@ -5,7 +5,6 @@
 // unit test in milliseconds, which is the whole point of Phase 1.
 plugins {
     alias(libs.plugins.kotlin.jvm)
-    alias(libs.plugins.kotlin.serialization)
 }
 
 dependencies {

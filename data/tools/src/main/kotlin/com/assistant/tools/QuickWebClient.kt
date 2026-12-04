@@ -1,7 +1,5 @@
 package com.assistant.tools
 
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
 import org.json.JSONArray
@@ -72,7 +70,7 @@ object QuickWebClient {
 
     fun instantAnswer(
         question: String,
-        fetcher: (String) -> String? = ::defaultFetch,
+        fetcher: (String) -> String? = { HttpFetcher.get(it, timeoutMs = 4_000) },
     ): String? {
         val topic = extractTopic(question)
         if (topic != null) {
@@ -84,19 +82,6 @@ object QuickWebClient {
         val ddgBody = fetcher(duckDuckGoUrl(question.trim().trimEnd('?')))
         return ddgBody?.let(::parseDuckDuckGo)
     }
-
-    private fun defaultFetch(url: String): String? = runCatching {
-        val conn = URL(url).openConnection() as HttpURLConnection
-        try {
-            conn.connectTimeout = 4_000
-            conn.readTimeout = 4_000
-            conn.setRequestProperty("User-Agent", "OfflineAssistant/1.0")
-            if (conn.responseCode != HttpURLConnection.HTTP_OK) return null
-            conn.inputStream.bufferedReader().use { it.readText() }
-        } finally {
-            conn.disconnect()
-        }
-    }.getOrNull()
 
     private fun trimToTwoSentences(text: String): String {
         val sentences = Regex("""[^.!?]+[.!?]""").findAll(text).map { it.value.trim() }.toList()
