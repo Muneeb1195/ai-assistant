@@ -72,6 +72,11 @@
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Package visibility for Android AICore (Gemini Nano via ML Kit GenAI Prompt API). -->
+    <queries>
+        <package android:name="com.google.android.aicore" />
+    </queries>
+
     <!--
       A phone is not required, but a microphone obviously is. Without this the
       Store — and the user — filters the app off their tablet.

@@ -48,6 +48,8 @@ data class AssistantSettings(
     val remoteModel: String = RemoteApiPreset.OPENAI_COMPATIBLE.defaultModel,
     val autoSpeakReplies: Boolean = true,
     val speechRate: Float = 1.0f,
+    val preferredVoiceName: String? = null,
+    val allowOnlineVoices: Boolean = true,
     val showDeveloperTraces: Boolean = false,
     val prewarmModelOnLaunch: Boolean = false,
 ) {
@@ -84,6 +86,8 @@ class AiSettingsStore(context: Context) {
             remoteModel = prefs[KEY_REMOTE_MODEL] ?: preset.defaultModel,
             autoSpeakReplies = prefs[KEY_AUTO_SPEAK] ?: true,
             speechRate = (prefs[KEY_SPEECH_RATE] ?: 1.0f).coerceIn(0.6f, 1.8f),
+            preferredVoiceName = prefs[KEY_PREFERRED_VOICE]?.takeIf { it.isNotBlank() },
+            allowOnlineVoices = prefs[KEY_ALLOW_ONLINE_VOICES] ?: true,
             showDeveloperTraces = prefs[KEY_DEV_TRACES] ?: false,
             prewarmModelOnLaunch = prefs[KEY_PREWARM] ?: false,
         )
@@ -128,6 +132,17 @@ class AiSettingsStore(context: Context) {
         dataStore.edit { it[KEY_SPEECH_RATE] = rate.coerceIn(0.6f, 1.8f) }
     }
 
+    suspend fun setPreferredVoice(voiceName: String?) {
+        dataStore.edit { prefs ->
+            if (voiceName.isNullOrBlank()) prefs.remove(KEY_PREFERRED_VOICE)
+            else prefs[KEY_PREFERRED_VOICE] = voiceName
+        }
+    }
+
+    suspend fun setAllowOnlineVoices(enabled: Boolean) {
+        dataStore.edit { it[KEY_ALLOW_ONLINE_VOICES] = enabled }
+    }
+
     suspend fun setShowDeveloperTraces(enabled: Boolean) {
         dataStore.edit { it[KEY_DEV_TRACES] = enabled }
     }
@@ -146,6 +161,8 @@ class AiSettingsStore(context: Context) {
         val KEY_REMOTE_MODEL = stringPreferencesKey("remote_model")
         val KEY_AUTO_SPEAK = booleanPreferencesKey("auto_speak_replies")
         val KEY_SPEECH_RATE = floatPreferencesKey("speech_rate")
+        val KEY_PREFERRED_VOICE = stringPreferencesKey("preferred_voice_name")
+        val KEY_ALLOW_ONLINE_VOICES = booleanPreferencesKey("allow_online_voices")
         val KEY_DEV_TRACES = booleanPreferencesKey("show_developer_traces")
         val KEY_PREWARM = booleanPreferencesKey("prewarm_model_on_launch")
     }

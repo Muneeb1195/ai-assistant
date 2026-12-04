@@ -9,6 +9,7 @@
 
 # ML Kit GenAI Prompt API (AICore / Gemini Nano)
 -keep class com.google.mlkit.genai.** { *; }
+-keep class com.google.android.gms.internal.mlkit_genai_prompt.** { *; }
 
 # kotlin-reflect & gson used internally by LiteRT-LM
 -keep class kotlin.Metadata { *; }

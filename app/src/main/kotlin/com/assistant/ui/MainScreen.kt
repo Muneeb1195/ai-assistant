@@ -16,12 +16,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AssistChip
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
@@ -50,20 +50,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.assistant.MainUiState
 import com.assistant.data.SavedConversation
-import com.assistant.designsystem.components.AmbientGlowBar
 import com.assistant.designsystem.components.ExpressivePromptBar
+import com.assistant.designsystem.components.GeminiSparkleOrb
 import com.assistant.designsystem.icons.AssistantIcons
 import com.assistant.voiceinteraction.ui.AssistantStatus
 import com.assistant.voiceinteraction.ui.ExchangeItem
 import kotlinx.coroutines.launch
 
 /**
- * Conversation-first Gemini-style Assistant Hub built with Material 3 Expressive 1.5.0.
+ * Gemini-inspired Material 3 Expressive Assistant Hub.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -84,10 +86,6 @@ fun MainScreen(
     val scope = rememberCoroutineScope()
     var draft by remember { mutableStateOf("") }
     var dismissedRoleBanner by remember { mutableStateOf(false) }
-
-    val isActive = state.status == AssistantStatus.Listening ||
-        state.status == AssistantStatus.Thinking ||
-        state.status == AssistantStatus.Replying
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -118,7 +116,7 @@ fun MainScreen(
             containerColor = MaterialTheme.colorScheme.surface,
             topBar = {
                 CenterAlignedTopAppBar(
-                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                    colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = MaterialTheme.colorScheme.surface,
                     ),
                     navigationIcon = {
@@ -161,39 +159,33 @@ fun MainScreen(
                 )
             },
             bottomBar = {
-                Column(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .imePadding()
-                        .navigationBarsPadding(),
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                 ) {
-                    AmbientGlowBar(active = isActive, voiceLevel = state.voiceLevel)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                    ) {
-                        ExpressivePromptBar(
-                            draft = draft,
-                            onDraftChange = { draft = it },
-                            placeholder = state.partial.ifBlank {
-                                if (state.listening) "Listening…" else "Ask Assistant"
-                            },
-                            listening = state.listening,
-                            thinking = state.status == AssistantStatus.Thinking ||
-                                state.status == AssistantStatus.Replying,
-                            voiceLevel = state.voiceLevel,
-                            onMic = onMic,
-                            onSend = {
-                                val text = draft.trim()
-                                if (text.isNotEmpty()) {
-                                    draft = ""
-                                    onSubmit(text)
-                                }
-                            },
-                            onStop = onStop,
-                        )
-                    }
+                    ExpressivePromptBar(
+                        draft = draft,
+                        onDraftChange = { draft = it },
+                        placeholder = state.partial.ifBlank {
+                            if (state.listening) "Listening…" else "Ask Assistant"
+                        },
+                        listening = state.listening,
+                        thinking = state.status == AssistantStatus.Thinking ||
+                            state.status == AssistantStatus.Replying,
+                        voiceLevel = state.voiceLevel,
+                        onMic = onMic,
+                        onSend = {
+                            val text = draft.trim()
+                            if (text.isNotEmpty()) {
+                                draft = ""
+                                onSubmit(text)
+                            }
+                        },
+                        onStop = onStop,
+                    )
                 }
             },
         ) { innerPadding ->
@@ -211,6 +203,8 @@ fun MainScreen(
 
                 if (state.exchanges.isEmpty()) {
                     HomeEmptyHero(
+                        listening = state.listening,
+                        voiceLevel = state.voiceLevel,
                         onQuickPrompt = onSubmit,
                         onOpenModels = onOpenModels,
                         modifier = Modifier.weight(1f),
@@ -257,7 +251,7 @@ private fun DefaultAssistantBanner(
     onDismiss: () -> Unit,
 ) {
     Surface(
-        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+        color = MaterialTheme.colorScheme.secondaryContainer,
         shape = RoundedCornerShape(24.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -303,27 +297,18 @@ private fun DefaultAssistantBanner(
 
 @Composable
 private fun HomeEmptyHero(
+    listening: Boolean,
+    voiceLevel: Float,
     onQuickPrompt: (String) -> Unit,
     onOpenModels: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val suggestions = remember {
-        listOf(
-            "Set alarm for 7am",
-            "5 minute timer for pasta",
-            "What's the weather?",
-            "Convert 10 km to miles",
-            "15% of 240",
-            "Remind me to call Ali at 6pm",
-            "Flip a coin",
-        )
-    }
-
     val gradientTextStyle = MaterialTheme.typography.displaySmall.copy(
         brush = Brush.linearGradient(
             colors = listOf(
-                MaterialTheme.colorScheme.primary,
-                MaterialTheme.colorScheme.tertiary,
+                Color(0xFF4285F4),
+                Color(0xFF9B72CB),
+                Color(0xFFD96570),
             )
         )
     )
@@ -331,73 +316,109 @@ private fun HomeEmptyHero(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.Center,
     ) {
-        Surface(
-            color = MaterialTheme.colorScheme.primaryContainer,
-            shape = CircleShape,
-            modifier = Modifier.size(52.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    AssistantIcons.Sparkles,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(28.dp),
-                )
-            }
-        }
-        Spacer(Modifier.height(18.dp))
+        GeminiSparkleOrb(
+            active = listening,
+            voiceLevel = voiceLevel,
+            size = 56.dp,
+        )
+        Spacer(Modifier.height(16.dp))
         Text(
             text = "Hello,\nhow can I help?",
             style = gradientTextStyle,
         )
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
         Text(
-            text = "Instant offline actions · Optional GPU, Gemini Nano, or BYO AI",
+            text = "Instant offline actions · Gemini Nano, GPU, or BYO AI",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(22.dp))
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+
+        // 2x2 Expressive Tonal Bento Grid
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            items(suggestions) { chip ->
-                AssistChip(
-                    onClick = { onQuickPrompt(chip) },
-                    label = { Text(chip) },
-                    shape = RoundedCornerShape(50),
-                )
-            }
+            BentoActionCard(
+                title = "Alarms & Timers",
+                example = "“Wake me at 7am”",
+                icon = AssistantIcons.Alarm,
+                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                iconBg = MaterialTheme.colorScheme.primary,
+                iconTint = MaterialTheme.colorScheme.onPrimary,
+                onClick = { onQuickPrompt("Wake me around 7am") },
+                modifier = Modifier.weight(1f),
+            )
+            BentoActionCard(
+                title = "Weather",
+                example = "“How's the weather?”",
+                icon = AssistantIcons.Weather,
+                containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                iconBg = MaterialTheme.colorScheme.secondary,
+                iconTint = MaterialTheme.colorScheme.onSecondary,
+                onClick = { onQuickPrompt("How's the weather looking?") },
+                modifier = Modifier.weight(1f),
+            )
         }
+        Spacer(Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            BentoActionCard(
+                title = "Math & Units",
+                example = "“15 km to miles”",
+                icon = AssistantIcons.Calculate,
+                containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.68f),
+                iconBg = MaterialTheme.colorScheme.tertiary,
+                iconTint = MaterialTheme.colorScheme.onTertiary,
+                onClick = { onQuickPrompt("How many miles is 15 km?") },
+                modifier = Modifier.weight(1f),
+            )
+            BentoActionCard(
+                title = "Quick Actions",
+                example = "“Flip a coin”",
+                icon = AssistantIcons.Bolt,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                iconBg = MaterialTheme.colorScheme.primaryContainer,
+                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                onClick = { onQuickPrompt("Flip a coin") },
+                modifier = Modifier.weight(1f),
+            )
+        }
+
         Spacer(Modifier.height(14.dp))
         Surface(
             onClick = onOpenModels,
             color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
                     AssistantIcons.Memory,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(22.dp),
                 )
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Configure AI Models",
-                        style = MaterialTheme.typography.titleMedium,
+                        text = "AI Models & Backends",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = "Import a .litertlm GPU model, enable Gemini Nano, or connect your API",
+                        text = "Gemini Nano (AICore), local GPU .litertlm, or BYO API",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -406,6 +427,61 @@ private fun HomeEmptyHero(
                     AssistantIcons.ChevronRight,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BentoActionCard(
+    title: String,
+    example: String,
+    icon: ImageVector,
+    containerColor: Color,
+    iconBg: Color,
+    iconTint: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        color = containerColor,
+        shape = RoundedCornerShape(26.dp),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Surface(
+                color = iconBg,
+                shape = CircleShape,
+                modifier = Modifier.size(38.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = example,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -464,7 +540,7 @@ private fun AssistantDrawerContent(
                 icon = { Icon(AssistantIcons.Memory, contentDescription = null) },
             )
             NavigationDrawerItem(
-                label = { Text("Settings") },
+                label = { Text("Settings & Voice") },
                 selected = false,
                 onClick = onOpenSettings,
                 icon = { Icon(AssistantIcons.Settings, contentDescription = null) },

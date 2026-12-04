@@ -23,19 +23,26 @@ class Tier0Router(
 ) {
     private val ordered: List<RoutingRule> =
         rules.sortedWith(compareByDescending<RoutingRule> { it.priority }.thenBy { it.id })
+    private val naturalMatcher = NaturalIntentMatcher(clock)
 
     fun route(utterance: String): ResolvedIntent {
         val normalized = NormalizedText.of(utterance)
         if (normalized.isBlank()) return ResolvedIntent.Unhandled("empty utterance")
 
+        // Stage 0A — Pass 1: exact normalized rules
         matchFirst(normalized)?.let { return it }
 
+        // Stage 0A — Pass 2: conversational filler-stripped rules
         val stripped = UtterancePreprocessor.strip(normalized)
         if (stripped != null) {
             matchFirst(stripped)?.let { return it }
         }
 
-        val probeText = stripped?.text ?: normalized.text
+        // Stage 0B — Pass 3: natural intent-scoring & anywhere-in-sentence slot extraction
+        val naturalTarget = stripped ?: normalized
+        naturalMatcher.match(naturalTarget)?.let { return it }
+
+        val probeText = naturalTarget.text
         val domains = domainClassifier.classify(probeText)
         return ResolvedIntent.Escalate(
             reason = if (domains.isEmpty()) {

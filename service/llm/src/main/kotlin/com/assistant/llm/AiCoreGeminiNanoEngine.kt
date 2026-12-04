@@ -2,10 +2,12 @@ package com.assistant.llm
 
 import com.google.mlkit.genai.common.DownloadStatus
 import com.google.mlkit.genai.common.FeatureStatus
+import com.google.mlkit.genai.common.GenAiException
 import com.google.mlkit.genai.prompt.Generation
 import com.google.mlkit.genai.prompt.GenerativeModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -19,6 +21,11 @@ enum class AiCoreStatus {
     UNAVAILABLE,
 }
 
+data class AiCoreDiagnostic(
+    val status: AiCoreStatus,
+    val detail: String? = null,
+)
+
 sealed interface AiCoreDownloadEvent {
     data class Started(val bytesToDownload: Long) : AiCoreDownloadEvent
     data class Progress(val bytesDownloaded: Long) : AiCoreDownloadEvent
@@ -28,9 +35,6 @@ sealed interface AiCoreDownloadEvent {
 
 /**
  * Built-in on-device AI backed by Google AICore / Gemini Nano via ML Kit GenAI Prompt API.
- *
- * Near-zero APK size overhead and zero model storage inside our app sandbox on supported
- * Android devices (Pixel, Galaxy S series, and other AICore-enabled phones).
  */
 class AiCoreGeminiNanoEngine : LlmEngine {
 
@@ -50,19 +54,51 @@ class AiCoreGeminiNanoEngine : LlmEngine {
 
     override val modelLabel: String = "Gemini Nano"
 
-    suspend fun refreshAvailability(): AiCoreStatus = withContext(Dispatchers.IO) {
-        val c = client ?: return@withContext AiCoreStatus.UNAVAILABLE
-        val status = runCatching { c.checkStatus() }
-            .onFailure { Timber.w(it, "AICore checkStatus failed") }
-            .getOrNull()
-        val mapped = when (status) {
-            FeatureStatus.AVAILABLE -> AiCoreStatus.AVAILABLE
-            FeatureStatus.DOWNLOADABLE -> AiCoreStatus.DOWNLOADABLE
-            FeatureStatus.DOWNLOADING -> AiCoreStatus.DOWNLOADING
-            else -> AiCoreStatus.UNAVAILABLE
+    suspend fun refreshAvailability(): AiCoreStatus = diagnoseAvailability().status
+
+    suspend fun diagnoseAvailability(): AiCoreDiagnostic = withContext(Dispatchers.IO) {
+        val c = client ?: return@withContext AiCoreDiagnostic(
+            AiCoreStatus.UNAVAILABLE,
+            "ML Kit GenAI client could not initialize on this device.",
+        )
+
+        var lastError: Throwable? = null
+        // Retry once after a short delay to avoid the cold AICore binder race on first call.
+        for (attempt in 0..1) {
+            try {
+                val status = c.checkStatus()
+                val mapped = when (status) {
+                    FeatureStatus.AVAILABLE -> AiCoreStatus.AVAILABLE
+                    FeatureStatus.DOWNLOADABLE -> AiCoreStatus.DOWNLOADABLE
+                    FeatureStatus.DOWNLOADING -> AiCoreStatus.DOWNLOADING
+                    else -> AiCoreStatus.UNAVAILABLE
+                }
+                available = mapped == AiCoreStatus.AVAILABLE
+                val detail = when (mapped) {
+                    AiCoreStatus.AVAILABLE -> "Gemini Nano is ready via Android AICore."
+                    AiCoreStatus.DOWNLOADABLE -> "Gemini Nano is supported and ready to download via AICore."
+                    AiCoreStatus.DOWNLOADING -> "AICore is currently downloading Gemini Nano…"
+                    AiCoreStatus.UNAVAILABLE ->
+                        "AICore reported FeatureStatus.UNAVAILABLE ($status). Ensure AICore & Play Services are updated, bootloader is locked, and the Prompt API feature is enabled for this build."
+                }
+                Timber.i("AICore status=%s (raw=%d)", mapped, status)
+                return@withContext AiCoreDiagnostic(mapped, detail)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                lastError = e
+                Timber.w(e, "AICore checkStatus attempt %d failed", attempt + 1)
+                if (attempt == 0) delay(250L)
+            }
         }
-        available = mapped == AiCoreStatus.AVAILABLE
-        mapped
+
+        available = false
+        val detail = when (val err = lastError) {
+            is GenAiException -> "AICore error ${err.errorCode}: ${err.message ?: "unknown"}"
+            null -> "AICore unavailable."
+            else -> "${err::class.java.simpleName}: ${err.message ?: "unavailable"}"
+        }
+        AiCoreDiagnostic(AiCoreStatus.UNAVAILABLE, detail)
     }
 
     fun downloadModel(): Flow<AiCoreDownloadEvent> = flow {

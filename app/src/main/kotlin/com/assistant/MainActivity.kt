@@ -10,6 +10,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -46,48 +52,66 @@ class MainActivity : ComponentActivity() {
                     if (pending != null) launchDelegated(pending.intent)
                 }
 
-                when (state.destination) {
-                    AppDestination.HOME -> MainScreen(
-                        state = state,
-                        onEnableAssistant = ::requestAssistantRole,
-                        onOpenModels = { viewModel.navigate(AppDestination.MODELS) },
-                        onOpenSettings = { viewModel.navigate(AppDestination.SETTINGS) },
-                        onNewChat = viewModel::newConversation,
-                        onSelectThread = viewModel::openConversation,
-                        onDeleteThread = viewModel::deleteConversation,
-                        onMic = ::onMicClicked,
-                        onSubmit = viewModel::submit,
-                        onStop = viewModel::cancelGeneration,
-                        onSpeak = viewModel::speak,
-                    )
+                AnimatedContent(
+                    targetState = state.destination,
+                    transitionSpec = {
+                        val forward = targetState != AppDestination.HOME
+                        if (forward) {
+                            (slideInHorizontally { it / 6 } + fadeIn()) togetherWith
+                                (slideOutHorizontally { -it / 6 } + fadeOut())
+                        } else {
+                            (slideInHorizontally { -it / 6 } + fadeIn()) togetherWith
+                                (slideOutHorizontally { it / 6 } + fadeOut())
+                        }
+                    },
+                    label = "app-destination",
+                ) { dest ->
+                    when (dest) {
+                        AppDestination.HOME -> MainScreen(
+                            state = state,
+                            onEnableAssistant = ::requestAssistantRole,
+                            onOpenModels = { viewModel.navigate(AppDestination.MODELS) },
+                            onOpenSettings = { viewModel.navigate(AppDestination.SETTINGS) },
+                            onNewChat = viewModel::newConversation,
+                            onSelectThread = viewModel::openConversation,
+                            onDeleteThread = viewModel::deleteConversation,
+                            onMic = ::onMicClicked,
+                            onSubmit = viewModel::submit,
+                            onStop = viewModel::cancelGeneration,
+                            onSpeak = viewModel::speak,
+                        )
 
-                    AppDestination.MODELS -> ModelsScreen(
-                        state = state,
-                        onBack = { viewModel.navigate(AppDestination.HOME) },
-                        onSelectProvider = viewModel::selectProvider,
-                        onImportModel = { modelFilePicker.launch(arrayOf("*/*")) },
-                        onDownloadCatalog = viewModel::downloadCatalogModel,
-                        onCancelTransfer = viewModel::cancelTransfer,
-                        onSelectLocalModel = viewModel::selectLocalModel,
-                        onDeleteLocalModel = viewModel::deleteLocalModel,
-                        onSetAccelerator = viewModel::setLocalAccelerator,
-                        onRefreshAiCore = viewModel::refreshAiCoreStatus,
-                        onDownloadAiCore = viewModel::downloadAiCore,
-                        onSaveRemote = viewModel::saveRemoteConfig,
-                    )
+                        AppDestination.MODELS -> ModelsScreen(
+                            state = state,
+                            onBack = { viewModel.navigate(AppDestination.HOME) },
+                            onSelectProvider = viewModel::selectProvider,
+                            onImportModel = { modelFilePicker.launch(arrayOf("*/*")) },
+                            onDownloadCatalog = viewModel::downloadCatalogModel,
+                            onCancelTransfer = viewModel::cancelTransfer,
+                            onSelectLocalModel = viewModel::selectLocalModel,
+                            onDeleteLocalModel = viewModel::deleteLocalModel,
+                            onSetAccelerator = viewModel::setLocalAccelerator,
+                            onRefreshAiCore = viewModel::refreshAiCoreStatus,
+                            onDownloadAiCore = viewModel::downloadAiCore,
+                            onSaveRemote = viewModel::saveRemoteConfig,
+                        )
 
-                    AppDestination.SETTINGS -> SettingsScreen(
-                        state = state,
-                        onBack = { viewModel.navigate(AppDestination.HOME) },
-                        onEnableAssistant = ::requestAssistantRole,
-                        onTryOverlay = ::openSession,
-                        onOpenModels = { viewModel.navigate(AppDestination.MODELS) },
-                        onAutoSpeakChange = viewModel::setAutoSpeak,
-                        onSpeechRateChange = viewModel::setSpeechRate,
-                        onDevTracesChange = viewModel::setShowDeveloperTraces,
-                        onPrewarmChange = viewModel::setPrewarmModel,
-                        onBenchmark = viewModel::benchmarkModel,
-                    )
+                        AppDestination.SETTINGS -> SettingsScreen(
+                            state = state,
+                            onBack = { viewModel.navigate(AppDestination.HOME) },
+                            onEnableAssistant = ::requestAssistantRole,
+                            onTryOverlay = ::openSession,
+                            onOpenModels = { viewModel.navigate(AppDestination.MODELS) },
+                            onAutoSpeakChange = viewModel::setAutoSpeak,
+                            onSpeechRateChange = viewModel::setSpeechRate,
+                            onAllowOnlineVoicesChange = viewModel::setAllowOnlineVoices,
+                            onSelectVoice = viewModel::selectVoice,
+                            onPreviewVoice = viewModel::previewVoice,
+                            onDevTracesChange = viewModel::setShowDeveloperTraces,
+                            onPrewarmChange = viewModel::setPrewarmModel,
+                            onBenchmark = viewModel::benchmarkModel,
+                        )
+                    }
                 }
             }
         }

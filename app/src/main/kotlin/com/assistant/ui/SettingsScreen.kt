@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -20,6 +21,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -44,6 +46,9 @@ fun SettingsScreen(
     onOpenModels: () -> Unit,
     onAutoSpeakChange: (Boolean) -> Unit,
     onSpeechRateChange: (Float) -> Unit,
+    onAllowOnlineVoicesChange: (Boolean) -> Unit,
+    onSelectVoice: (String?) -> Unit,
+    onPreviewVoice: (String?) -> Unit,
     onDevTracesChange: (Boolean) -> Unit,
     onPrewarmChange: (Boolean) -> Unit,
     onBenchmark: () -> Unit,
@@ -103,9 +108,15 @@ fun SettingsScreen(
             SettingsSectionCard(title = "Voice & Speech") {
                 SettingToggleRow(
                     title = "Read replies aloud",
-                    subtitle = "Stream answers sentence-by-sentence with offline TTS",
+                    subtitle = "Stream answers sentence-by-sentence with Google TTS",
                     checked = state.settings.autoSpeakReplies,
                     onCheckedChange = onAutoSpeakChange,
+                )
+                SettingToggleRow(
+                    title = "Prefer HD / neural voices",
+                    subtitle = "Use Google's highest-quality voices when online, falling back to offline automatically",
+                    checked = state.settings.allowOnlineVoices,
+                    onCheckedChange = onAllowOnlineVoicesChange,
                 )
                 Column {
                     Row(
@@ -125,6 +136,78 @@ fun SettingsScreen(
                         valueRange = 0.6f..1.8f,
                         steps = 5,
                     )
+                }
+
+                if (state.availableVoices.isNotEmpty()) {
+                    Text(
+                        text = "Voice (tap to select & preview)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    // Auto option
+                    val autoSelected = state.settings.preferredVoiceName == null
+                    Surface(
+                        onClick = { onSelectVoice(null) },
+                        color = if (autoSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                        else MaterialTheme.colorScheme.surfaceContainer,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = autoSelected, onClick = { onSelectVoice(null) })
+                            Text(
+                                "Auto (best available)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = { onPreviewVoice(null) },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    AssistantIcons.VolumeUp,
+                                    contentDescription = "Preview",
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    state.availableVoices.take(8).forEach { voice ->
+                        val selected = state.settings.preferredVoiceName == voice.name
+                        Surface(
+                            onClick = { onSelectVoice(voice.name) },
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                            else MaterialTheme.colorScheme.surfaceContainer,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RadioButton(selected = selected, onClick = { onSelectVoice(voice.name) })
+                                Text(
+                                    voice.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(
+                                    onClick = { onPreviewVoice(voice.name) },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        AssistantIcons.VolumeUp,
+                                        contentDescription = "Preview voice",
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

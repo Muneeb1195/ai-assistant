@@ -58,10 +58,13 @@ object LlmEngines {
     }
 
     /** Probes whether built-in Gemini Nano (AICore) is available/downloadable on this phone. */
-    suspend fun checkAiCoreStatus(): AiCoreStatus {
+    suspend fun checkAiCoreStatus(): AiCoreStatus = checkAiCoreDiagnostic().status
+
+    /** Probes AICore and returns both the status and any human-readable diagnostic detail. */
+    suspend fun checkAiCoreDiagnostic(): AiCoreDiagnostic {
         val probe = AiCoreGeminiNanoEngine()
         return try {
-            probe.refreshAvailability()
+            probe.diagnoseAvailability()
         } finally {
             probe.close()
         }

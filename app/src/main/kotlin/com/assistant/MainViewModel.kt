@@ -37,6 +37,7 @@ import com.assistant.voiceinteraction.speech.SentenceChunker
 import com.assistant.voiceinteraction.speech.SpeechError
 import com.assistant.voiceinteraction.speech.SpeechInput
 import com.assistant.voiceinteraction.speech.SpeechOutput
+import com.assistant.voiceinteraction.speech.VoiceOption
 import com.assistant.voiceinteraction.ui.AssistantStatus
 import com.assistant.voiceinteraction.ui.Exchange
 import com.assistant.voiceinteraction.ui.OutcomeKind
@@ -86,7 +87,9 @@ data class MainUiState(
     val transfer: TransferProgressUi? = null,
     val statusBanner: String? = null,
     val aiCoreStatus: AiCoreStatus? = null,
+    val aiCoreDetail: String? = null,
     val aiCoreDownloadMessage: String? = null,
+    val availableVoices: List<VoiceOption> = emptyList(),
     val benchBusy: Boolean = false,
     val benchResult: String = "",
     val pendingIntent: PendingIntentLaunch? = null,
@@ -112,7 +115,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var activeTurnJob: Job? = null
     private var transferJob: Job? = null
 
-    private val speechOutput = SpeechOutput(context = application)
+    private val speechOutput = SpeechOutput(
+        context = application,
+        onReady = { ready ->
+            if (ready) refreshVoices()
+        },
+    )
 
     private val speechInput = SpeechInput(
         context = application,
@@ -142,6 +150,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settingsStore.settings.collect { cfg ->
                 speechOutput.setSpeechRate(cfg.speechRate)
+                speechOutput.applyVoicePreference(cfg.preferredVoiceName, cfg.allowOnlineVoices)
                 _state.value = _state.value.copy(settings = cfg)
             }
         }
@@ -160,6 +169,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             refreshInstalledModels()
             refreshAiCoreStatus()
         }
+        if (destination == AppDestination.SETTINGS) {
+            refreshVoices()
+        }
+    }
+
+    fun refreshVoices() {
+        viewModelScope.launch(Dispatchers.Default) {
+            val voices = speechOutput.availableVoices()
+            _state.value = _state.value.copy(availableVoices = voices)
+        }
+    }
+
+    fun selectVoice(voiceName: String?) {
+        viewModelScope.launch {
+            settingsStore.setPreferredVoice(voiceName)
+            speechOutput.previewVoice(voiceName)
+        }
+    }
+
+    fun previewVoice(voiceName: String?) {
+        speechOutput.previewVoice(voiceName)
+    }
+
+    fun setAllowOnlineVoices(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setAllowOnlineVoices(enabled) }
     }
 
     fun refreshRole() {
@@ -458,8 +492,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshAiCoreStatus() {
         viewModelScope.launch {
-            val status = LlmEngines.checkAiCoreStatus()
-            _state.value = _state.value.copy(aiCoreStatus = status)
+            val diag = LlmEngines.checkAiCoreDiagnostic()
+            _state.value = _state.value.copy(
+                aiCoreStatus = diag.status,
+                aiCoreDetail = diag.detail,
+            )
         }
     }
 

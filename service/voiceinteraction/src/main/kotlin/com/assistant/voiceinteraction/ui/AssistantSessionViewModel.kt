@@ -150,6 +150,7 @@ class AssistantSessionViewModel(application: Application) : AndroidViewModel(app
                 store.settings.collect { cfg ->
                     autoSpeakReplies = cfg.autoSpeakReplies
                     speechOutput.setSpeechRate(cfg.speechRate)
+                    speechOutput.applyVoicePreference(cfg.preferredVoiceName, cfg.allowOnlineVoices)
                     _state.value = _state.value.copy(showDeveloperTraces = cfg.showDeveloperTraces)
                 }
             }

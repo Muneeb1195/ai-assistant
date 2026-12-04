@@ -48,11 +48,12 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.assistant.designsystem.components.AmbientGlowBar
 import com.assistant.designsystem.components.AssistantActionCard
 import com.assistant.designsystem.components.ClarificationChipsRow
 import com.assistant.designsystem.components.ExpressivePromptBar
+import com.assistant.designsystem.components.GeminiSparkleOrb
 import com.assistant.designsystem.components.MarkdownText
+import com.assistant.designsystem.components.geminiGlowBorder
 import com.assistant.designsystem.icons.AssistantIcons
 import com.assistant.designsystem.theme.AssistantTheme
 
@@ -98,13 +99,20 @@ fun AssistantSessionScreen(
             contentAlignment = Alignment.BottomCenter,
         ) {
             Surface(
-                shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+                shape = RoundedCornerShape(32.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
-                tonalElevation = 4.dp,
-                shadowElevation = 16.dp,
+                tonalElevation = 6.dp,
+                shadowElevation = 20.dp,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .imePadding()
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .geminiGlowBorder(
+                        active = isActive,
+                        voiceLevel = state.voiceLevel,
+                        cornerRadius = 32.dp,
+                    )
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -114,67 +122,59 @@ fun AssistantSessionScreen(
                         animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
                     ),
             ) {
-                Column(modifier = Modifier.navigationBarsPadding()) {
-                    // Animated Gemini-style ambient top glow reacting to mic amplitude
-                    AmbientGlowBar(
-                        active = isActive,
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                ) {
+                    OverlayHeader(
+                        status = state.status,
                         voiceLevel = state.voiceLevel,
-                        modifier = Modifier.clip(RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)),
+                        engineLabel = state.activeEngineLabel,
+                        onDismiss = onDismiss,
                     )
 
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 14.dp),
-                    ) {
-                        OverlayHeader(
-                            status = state.status,
-                            engineLabel = state.activeEngineLabel,
-                            onDismiss = onDismiss,
-                        )
+                    Spacer(Modifier.height(14.dp))
 
-                        Spacer(Modifier.height(12.dp))
-
-                        if (state.exchanges.isEmpty()) {
-                            OverlayEmptyPrompt(
-                                partial = state.partial,
-                                listening = state.listening,
-                                asrAvailable = state.asrAvailable,
-                                onQuickPrompt = onSubmit,
-                            )
-                        } else {
-                            OverlayTranscript(
-                                exchanges = state.exchanges,
-                                loadingNotice = state.loadingNotice,
-                                showDeveloperTraces = state.showDeveloperTraces,
-                                onSelectSuggestion = onSubmit,
-                                onSpeak = onSpeak,
-                            )
-                        }
-
-                        Spacer(Modifier.height(14.dp))
-
-                        ExpressivePromptBar(
-                            draft = draft,
-                            onDraftChange = { draft = it },
-                            placeholder = state.partial.ifBlank {
-                                if (state.listening) "Listening…" else "Ask Assistant"
-                            },
+                    if (state.exchanges.isEmpty()) {
+                        OverlayEmptyPrompt(
+                            partial = state.partial,
                             listening = state.listening,
-                            thinking = state.status == AssistantStatus.Thinking ||
-                                state.status == AssistantStatus.Replying,
-                            voiceLevel = state.voiceLevel,
-                            onMic = onMic,
-                            onSend = {
-                                val text = draft.trim()
-                                if (text.isNotEmpty()) {
-                                    draft = ""
-                                    onSubmit(text)
-                                }
-                            },
-                            onStop = onStop,
+                            asrAvailable = state.asrAvailable,
+                            onQuickPrompt = onSubmit,
+                        )
+                    } else {
+                        OverlayTranscript(
+                            exchanges = state.exchanges,
+                            loadingNotice = state.loadingNotice,
+                            showDeveloperTraces = state.showDeveloperTraces,
+                            onSelectSuggestion = onSubmit,
+                            onSpeak = onSpeak,
                         )
                     }
+
+                    Spacer(Modifier.height(14.dp))
+
+                    ExpressivePromptBar(
+                        draft = draft,
+                        onDraftChange = { draft = it },
+                        placeholder = state.partial.ifBlank {
+                            if (state.listening) "Listening…" else "Ask Assistant"
+                        },
+                        listening = state.listening,
+                        thinking = state.status == AssistantStatus.Thinking ||
+                            state.status == AssistantStatus.Replying,
+                        voiceLevel = state.voiceLevel,
+                        onMic = onMic,
+                        onSend = {
+                            val text = draft.trim()
+                            if (text.isNotEmpty()) {
+                                draft = ""
+                                onSubmit(text)
+                            }
+                        },
+                        onStop = onStop,
+                    )
                 }
             }
         }
@@ -184,6 +184,7 @@ fun AssistantSessionScreen(
 @Composable
 private fun OverlayHeader(
     status: AssistantStatus,
+    voiceLevel: Float,
     engineLabel: String,
     onDismiss: () -> Unit,
 ) {
@@ -191,20 +192,11 @@ private fun OverlayHeader(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Surface(
-            color = MaterialTheme.colorScheme.primaryContainer,
-            shape = CircleShape,
-            modifier = Modifier.size(34.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = AssistantIcons.Sparkles,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
+        GeminiSparkleOrb(
+            active = status != AssistantStatus.Idle,
+            voiceLevel = voiceLevel,
+            size = 38.dp,
+        )
         Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(

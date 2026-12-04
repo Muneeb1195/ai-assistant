@@ -49,7 +49,13 @@ fun ExpressivePromptBar(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shape = RoundedCornerShape(32.dp),
         tonalElevation = 2.dp,
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .geminiGlowBorder(
+                active = listening || thinking,
+                voiceLevel = voiceLevel,
+                cornerRadius = 32.dp,
+            ),
     ) {
         Row(
             modifier = Modifier
