@@ -80,4 +80,21 @@ class ContactResolverTest {
         assertThat(ContactResolver.whatsappDigits("+92 300 111 2222", "PK")).isEqualTo("923001112222")
         assertThat(ContactResolver.whatsappDigits("00923001112222", "PK")).isEqualTo("923001112222")
     }
+
+    @Test
+    fun `resolveFromIndexed matches ASR split words and contact nicknames`() {
+        val indexed = listOf(
+            IndexedContact("Zeeshan Akram", "+923009876543", aliases = listOf("Zee")),
+            IndexedContact("Muneeb", "+923007778888", aliases = listOf("Munib", "Bhai")),
+        )
+        // ASR split "Zeeshan" into "zee shan"
+        val split = ContactResolver.resolveFromIndexed("zee shan", indexed)
+        assertThat(split).isInstanceOf(ContactLookupResult.Resolved::class.java)
+        assertThat((split as ContactLookupResult.Resolved).contact.displayName).isEqualTo("Zeeshan Akram")
+
+        // Nickname alias
+        val nick = ContactResolver.resolveFromIndexed("Bhai", indexed)
+        assertThat(nick).isInstanceOf(ContactLookupResult.Resolved::class.java)
+        assertThat((nick as ContactLookupResult.Resolved).contact.displayName).isEqualTo("Muneeb")
+    }
 }

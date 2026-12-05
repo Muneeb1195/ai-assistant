@@ -213,11 +213,18 @@ class SpeechInput(
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+            putExtra(RecognizerIntent.EXTRA_ENABLE_BIASING_DEVICE_CONTEXT, true)
             // Biasing fixes spelling at the source: the recogniser prefers
-            // these strings before it emits text. Contact names go here.
-            biasingStrings().filter { it.isNotBlank() }.takeIf { it.isNotEmpty() }?.let {
-                putExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(it))
-            }
+            // these strings before it emits text. Cap at 100 for fast ASR IPC.
+            biasingStrings()
+                .asSequence()
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .take(MAX_BIASING_STRINGS)
+                .toList()
+                .takeIf { it.isNotEmpty() }
+                ?.let { putExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(it)) }
         }
 
         speechRecognizer.startListening(intent)
@@ -364,6 +371,9 @@ class SpeechInput(
          * the result bundle.
          */
         const val MAX_HYPOTHESES = 5
+
+        /** Maximum number of biasing strings passed to Google ASR over IPC. */
+        const val MAX_BIASING_STRINGS = 100
 
         /**
          * The language to ask for, derived from the device rather than fixed.

@@ -179,6 +179,7 @@ class AssistantSessionViewModel(application: Application) : AndroidViewModel(app
     fun refreshContacts() {
         if (!hasContactsPermission()) return
         viewModelScope.launch(Dispatchers.IO) {
+            com.assistant.tools.ContactIndex.warmAndRefresh(getApplication())
             contactNames = capContactNames(
                 ContactResolver.listDisplayNames(getApplication(), maxCount = MAX_CONTACT_NAMES),
             )

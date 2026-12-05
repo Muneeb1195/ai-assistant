@@ -38,8 +38,8 @@ object ContactResolver {
         ) {
             return ContactLookupResult.PermissionMissing
         }
-        val contacts = queryAllPhoneContacts(context)
-        return resolveFromList(query, contacts)
+        val indexed = ContactIndex.snapshot().ifEmpty { ContactIndex.warmAndRefresh(context) }
+        return resolveFromIndexed(query, indexed)
     }
 
     fun queryAllPhoneContacts(context: Context): List<ContactEntry> {
@@ -115,91 +115,129 @@ object ContactResolver {
     }
 
     /** Pure JVM matching logic — unit-testable without Android ContactsProvider. */
-    fun resolveFromList(rawQuery: String, contacts: List<ContactEntry>): ContactLookupResult {
+    fun resolveFromList(rawQuery: String, contacts: List<ContactEntry>): ContactLookupResult =
+        resolveFromIndexed(
+            rawQuery,
+            contacts.map { IndexedContact(it.displayName, it.phoneNumber, it.isPrimary) },
+        )
+
+    /** Resolves against pre-indexed contacts (including nicknames, phonetic names, and ASR word merges). */
+    fun resolveFromIndexed(rawQuery: String, contacts: List<IndexedContact>): ContactLookupResult {
         val query = normalise(rawQuery)
         if (query.isEmpty() || contacts.isEmpty()) return ContactLookupResult.NotFound(rawQuery)
 
-        // 1. Exact full-name match
-        val exact = contacts.filter { normalise(it.displayName) == query }
-        if (exact.size == 1) return ContactLookupResult.Resolved(exact.first())
-        if (exact.size > 1) return ContactLookupResult.Ambiguous(exact.take(5))
+        fun toEntry(ic: IndexedContact) = ContactEntry(ic.displayName, ic.phoneNumber, ic.isPrimary)
+        fun searchableStrings(ic: IndexedContact): List<String> =
+            (listOf(ic.displayName) + ic.aliases).map(::normalise).filter { it.isNotEmpty() }
+
+        // 1. Exact full-name or alias match (including concatenated ASR forms like "zee shan" == "zeeshan")
+        val queryNoSpace = query.replace(" ", "")
+        val exact = contacts.filter { ic ->
+            searchableStrings(ic).any { s ->
+                s == query || s.replace(" ", "") == queryNoSpace ||
+                    (' ' in query && s.split(' ').any { it == queryNoSpace })
+            }
+        }
+        if (exact.size == 1) return ContactLookupResult.Resolved(toEntry(exact.first()))
+        if (exact.size > 1) return ContactLookupResult.Ambiguous(exact.take(5).map(::toEntry))
 
         // 2. Whole-word / first-name match (e.g. "ali" matches "Ali Khan" & "Ali Raza")
         val queryWords = query.split(' ').filter { it.isNotEmpty() }
-        val wordMatches = contacts.filter { entry ->
-            val words = normalise(entry.displayName).split(' ').filter { it.isNotEmpty() }
+        val wordMatches = contacts.filter { ic ->
+            val allWords = searchableStrings(ic).flatMap { it.split(' ') }.filter { it.isNotEmpty() }.toSet()
             if (queryWords.size == 1) {
-                words.any { it == queryWords[0] }
+                queryWords[0] in allWords
             } else {
-                queryWords.all { qw -> words.any { it == qw } }
+                queryWords.all { qw -> qw in allWords }
             }
         }
-        if (wordMatches.size == 1) return ContactLookupResult.Resolved(wordMatches.first())
-        if (wordMatches.size > 1) return ContactLookupResult.Ambiguous(wordMatches.take(5))
+        if (wordMatches.size == 1) return ContactLookupResult.Resolved(toEntry(wordMatches.first()))
+        if (wordMatches.size > 1) return ContactLookupResult.Ambiguous(wordMatches.take(5).map(::toEntry))
 
         // 3. Exact South Asian / Urdu / Arabic phonetic-skeleton match
-        //    (e.g. Munib/Moneeb -> Muneeb, Osman -> Usman, Kasim -> Qasim, Humza -> Hamza, Aisha -> Ayesha)
-        if (query.length >= 3) {
-            val queryKeys = queryWords.map { phoneticKey(it) }.filter { it.length >= 2 }
+        //    (e.g. Munib/Moneeb -> Muneeb, Osman -> Usman, Kasim -> Qasim, Humza -> Hamza, Aisha -> Ayesha,
+        //    also handles ASR split words like "zee shan" -> "zeeshan")
+        if (queryNoSpace.length >= 3) {
+            val queryKeys = if (queryWords.size > 1) {
+                queryWords.map { phoneticKey(it) }.filter { it.length >= 2 }
+            } else {
+                listOf(phoneticKey(queryNoSpace))
+            }
+            val joinedPhonetic = phoneticKey(queryNoSpace)
             if (queryKeys.isNotEmpty()) {
-                val phoneticMatches = contacts.filter { entry ->
-                    val entryWords = normalise(entry.displayName).split(' ').filter { it.length >= 3 }
-                    if (queryWords.size == 1) {
-                        val qk = queryKeys[0]
+                val phoneticMatches = contacts.filter { ic ->
+                    val entryWords = searchableStrings(ic).flatMap { it.split(' ') }.filter { it.length >= 3 }
+                    val joinedEntryWords = searchableStrings(ic).map { it.replace(" ", "") }
+                    val singleOrJoinedMatch = joinedEntryWords.any { jew ->
+                        phoneticKey(jew) == joinedPhonetic && kotlin.math.abs(jew.length - queryNoSpace.length) <= 2
+                    } || (queryWords.size == 1 && entryWords.any { ew ->
+                        phoneticKey(ew) == queryKeys[0] && kotlin.math.abs(ew.length - queryWords[0].length) <= 2
+                    })
+                    val multiWordMatch = queryWords.size > 1 && queryWords.zip(queryKeys).all { (qw, qk) ->
                         entryWords.any { ew ->
-                            phoneticKey(ew) == qk && kotlin.math.abs(ew.length - queryWords[0].length) <= 2
-                        }
-                    } else {
-                        queryWords.zip(queryKeys).all { (qw, qk) ->
-                            entryWords.any { ew ->
-                                phoneticKey(ew) == qk && kotlin.math.abs(ew.length - qw.length) <= 2
-                            }
+                            phoneticKey(ew) == qk && kotlin.math.abs(ew.length - qw.length) <= 2
                         }
                     }
+                    singleOrJoinedMatch || multiWordMatch
                 }
-                if (phoneticMatches.size == 1) return ContactLookupResult.Resolved(phoneticMatches.first())
-                if (phoneticMatches.size > 1) return ContactLookupResult.Ambiguous(phoneticMatches.take(5))
+                if (phoneticMatches.size == 1) return ContactLookupResult.Resolved(toEntry(phoneticMatches.first()))
+                if (phoneticMatches.size > 1) return ContactLookupResult.Ambiguous(phoneticMatches.take(5).map(::toEntry))
             }
         }
 
-        // 4. Prefix match on first name (e.g. "mune" -> "Muneeb") when query >= 3 chars
+        // 4. Prefix match on first name / alias (e.g. "mune" -> "Muneeb") when query >= 3 chars
         if (query.length >= 3) {
-            val prefixMatches = contacts.filter { entry ->
-                val words = normalise(entry.displayName).split(' ').filter { it.isNotEmpty() }
+            val prefixMatches = contacts.filter { ic ->
+                val words = searchableStrings(ic).flatMap { it.split(' ') }.filter { it.isNotEmpty() }
                 words.any { it.startsWith(query) }
             }
-            if (prefixMatches.size == 1) return ContactLookupResult.Resolved(prefixMatches.first())
-            if (prefixMatches.size in 2..5) return ContactLookupResult.Ambiguous(prefixMatches)
+            if (prefixMatches.size == 1) return ContactLookupResult.Resolved(toEntry(prefixMatches.first()))
+            if (prefixMatches.size in 2..5) return ContactLookupResult.Ambiguous(prefixMatches.map(::toEntry))
         }
 
-        // 5. Safe Jaro-Winkler fuzzy fallback (>= 0.80 on normalized or phonetic key):
+        // 5. Safe hybrid Jaro-Winkler + phonetic + bigram confirmation (>= 0.76):
         //    NEVER silently auto-resolve a loose fuzzy guess — always ask confirmation chips
         //    ("Did you mean X?") so an ASR misspelling cannot message the wrong person.
-        if (query.length >= 3) {
-            val queryPhonetic = phoneticKey(query)
-            val scored = contacts.mapNotNull { entry ->
-                val normName = normalise(entry.displayName)
-                val fullScore = jaroWinkler(query, normName)
-                val bestWordScore = normName.split(' ')
-                    .filter { it.length >= 3 }
-                    .maxOfOrNull { word ->
-                        max(jaroWinkler(query, word), jaroWinkler(queryPhonetic, phoneticKey(word)) * 0.96)
-                    } ?: 0.0
-                val best = max(fullScore, bestWordScore)
-                if (best >= FUZZY_CONFIRM_THRESHOLD) entry to best else null
+        if (queryNoSpace.length >= 3) {
+            val queryPhonetic = phoneticKey(queryNoSpace)
+            val scored = contacts.mapNotNull { ic ->
+                val best = searchableStrings(ic).maxOfOrNull { normName ->
+                    val fullScore = max(
+                        jaroWinkler(query, normName),
+                        jaroWinkler(queryNoSpace, normName.replace(" ", "")),
+                    )
+                    val wordScore = normName.split(' ')
+                        .filter { it.length >= 3 }
+                        .maxOfOrNull { word ->
+                            val jw = jaroWinkler(queryNoSpace, word)
+                            val pJw = jaroWinkler(queryPhonetic, phoneticKey(word)) * 0.94
+                            val bg = bigramDice(queryNoSpace, word) * 0.92
+                            max(jw, max(pJw, bg))
+                        } ?: 0.0
+                    max(fullScore, wordScore)
+                } ?: 0.0
+                if (best >= FUZZY_CONFIRM_THRESHOLD) ic to best else null
             }.sortedByDescending { it.second }
 
             if (scored.isNotEmpty()) {
                 val topScore = scored.first().second
                 val candidates = scored
-                    .filter { topScore - it.second <= 0.06 }
-                    .map { it.first }
+                    .filter { topScore - it.second <= 0.08 }
+                    .map { toEntry(it.first) }
                     .take(4)
                 return ContactLookupResult.Ambiguous(candidates)
             }
         }
 
         return ContactLookupResult.NotFound(rawQuery)
+    }
+
+    private fun bigramDice(a: String, b: String): Double {
+        if (a.length < 2 || b.length < 2) return 0.0
+        val aBi = (0 until a.length - 1).map { a.substring(it, it + 2) }.toSet()
+        val bBi = (0 until b.length - 1).map { b.substring(it, it + 2) }.toSet()
+        val overlap = aBi.count { it in bBi }
+        return (2.0 * overlap) / (aBi.size + bBi.size)
     }
 
     fun normalizePhone(raw: String): String {
@@ -317,7 +355,7 @@ object ContactResolver {
         return jaro + prefix * 0.1 * (1.0 - jaro)
     }
 
-    private const val FUZZY_CONFIRM_THRESHOLD = 0.80
+    private const val FUZZY_CONFIRM_THRESHOLD = 0.76
     private val DIACRITICS = "\\p{Mn}".toRegex()
     private val NON_ALNUM = "[^a-z0-9]".toRegex()
     private val MULTI_SPACE = "\\s+".toRegex()

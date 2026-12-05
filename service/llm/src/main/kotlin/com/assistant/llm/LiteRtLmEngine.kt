@@ -53,6 +53,9 @@ class LiteRtLmEngine(
     @Volatile
     private var toolConversation: Conversation? = null
 
+    @Volatile
+    private var estimatedContextTokens: Int = 0
+
     init {
         runCatching { engine.initialize() }
             .onFailure { Timber.w(it, "LiteRT-LM failed to initialize on %s: %s", backendKind, modelPath) }
@@ -61,12 +64,27 @@ class LiteRtLmEngine(
     override val isReady: Boolean
         get() = runCatching { engine.isInitialized() }.getOrDefault(false)
 
-    private fun ensureChatConversation(maxOutputTokens: Int): Conversation {
-        chatConversation?.let { return it }
+    private fun ensureChatConversation(maxOutputTokens: Int, incomingPromptTokens: Int): Conversation {
+        val current = chatConversation
+        if (current != null && estimatedContextTokens + incomingPromptTokens <= SAFE_INPUT_BUDGET) {
+            return current
+        }
+        if (current != null) {
+            Timber.i(
+                "Rolling over LiteRT-LM conversation (%d + %d > %d token budget) to prevent 2k overflow",
+                estimatedContextTokens,
+                incomingPromptTokens,
+                SAFE_INPUT_BUDGET,
+            )
+            runCatching { current.close() }
+            chatConversation = null
+            estimatedContextTokens = 0
+        }
+        val cappedOutput = maxOutputTokens.coerceIn(1, MAX_OUTPUT_CAP)
         val created = engine.createConversation(
             ConversationConfig(
                 systemInstruction = Contents.of(CHAT_SYSTEM_INSTRUCTION),
-                maxOutputToken = maxOutputTokens.coerceAtLeast(1),
+                maxOutputToken = cappedOutput,
             )
         )
         chatConversation = created
@@ -75,14 +93,21 @@ class LiteRtLmEngine(
 
     override fun streamComplete(prompt: String, maxOutputTokens: Int): Flow<String> = flow {
         if (!isReady) return@flow
-        val conv = ensureChatConversation(maxOutputTokens)
+        val safePrompt = clampPromptToBudget(prompt)
+        val promptTokens = estimateTokens(safePrompt)
+        val conv = ensureChatConversation(maxOutputTokens, promptTokens)
+        val replyBuf = StringBuilder()
         try {
-            conv.sendMessageAsync(prompt).collect { message ->
+            conv.sendMessageAsync(safePrompt).collect { message ->
                 val chunk = message.contents.contents
                     .filterIsInstance<Content.Text>()
                     .joinToString("") { it.text }
-                if (chunk.isNotEmpty()) emit(chunk)
+                if (chunk.isNotEmpty()) {
+                    replyBuf.append(chunk)
+                    emit(chunk)
+                }
             }
+            estimatedContextTokens += promptTokens + estimateTokens(replyBuf.toString())
         } catch (e: CancellationException) {
             runCatching { conv.cancelProcess() }
             throw e
@@ -92,12 +117,16 @@ class LiteRtLmEngine(
     override suspend fun complete(prompt: String, maxOutputTokens: Int): String =
         withContext(Dispatchers.Default) {
             if (!isReady) return@withContext ""
-            val conv = ensureChatConversation(maxOutputTokens)
-            val reply = conv.sendMessage(prompt)
-            reply.contents.contents
+            val safePrompt = clampPromptToBudget(prompt)
+            val promptTokens = estimateTokens(safePrompt)
+            val conv = ensureChatConversation(maxOutputTokens, promptTokens)
+            val reply = conv.sendMessage(safePrompt)
+            val text = reply.contents.contents
                 .filterIsInstance<Content.Text>()
                 .joinToString("\n") { it.text }
                 .trim()
+            estimatedContextTokens += promptTokens + estimateTokens(text)
+            text
         }
 
     override suspend fun callTools(
@@ -145,6 +174,7 @@ class LiteRtLmEngine(
     override fun resetConversation() {
         runCatching { chatConversation?.close() }
         chatConversation = null
+        estimatedContextTokens = 0
     }
 
     override fun cancelGeneration() {
@@ -160,10 +190,20 @@ class LiteRtLmEngine(
         runCatching { engine.close() }
     }
 
-    private companion object {
+    internal companion object {
         const val DEFAULT_MAX_NUM_TOKENS = 2048
+        const val SAFE_INPUT_BUDGET = 1480
+        const val MAX_SINGLE_PROMPT_CHARS = 4200
+        const val MAX_OUTPUT_CAP = 420
         const val CHAT_SYSTEM_INSTRUCTION =
             "You are a concise, helpful on-device Android voice assistant. " +
                 "Give direct, accurate answers in clear prose or short bullet points."
+
+        fun estimateTokens(text: String): Int =
+            if (text.isEmpty()) 0 else ((text.length + 2) / 3).coerceAtLeast(1)
+
+        fun clampPromptToBudget(prompt: String): String =
+            if (prompt.length <= MAX_SINGLE_PROMPT_CHARS) prompt
+            else prompt.take(MAX_SINGLE_PROMPT_CHARS)
     }
 }

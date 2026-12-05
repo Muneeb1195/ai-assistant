@@ -228,7 +228,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshContacts() {
         viewModelScope.launch(Dispatchers.IO) {
-            contactNames = ContactResolver.listDisplayNames(getApplication())
+            com.assistant.tools.ContactIndex.warmAndRefresh(getApplication())
+            contactNames = ContactResolver.listDisplayNames(getApplication(), maxCount = 100)
         }
     }
 
