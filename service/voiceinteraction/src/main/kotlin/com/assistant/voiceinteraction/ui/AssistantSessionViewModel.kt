@@ -115,6 +115,7 @@ class AssistantSessionViewModel(application: Application) : AndroidViewModel(app
         ai = { AssistantRuntime.ai },
         ensureAi = { AssistantRuntime.ensureAi() },
         quickAnswer = { query -> AssistantRuntime.quickAnswer?.invoke(query) },
+        webGrounding = { query -> AssistantRuntime.webGrounding?.invoke(query) },
     )
 
     private val coordinator: AssistantSessionCoordinator by lazy {

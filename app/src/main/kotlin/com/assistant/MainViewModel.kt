@@ -108,6 +108,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ai = { AssistantRuntime.ai },
         ensureAi = { AssistantRuntime.ensureAi() },
         quickAnswer = { query -> AssistantRuntime.quickAnswer?.invoke(query) },
+        webGrounding = { query -> AssistantRuntime.webGrounding?.invoke(query) },
     )
 
     private var transferJob: Job? = null
@@ -490,6 +491,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setPrewarmModel(enabled: Boolean) {
         viewModelScope.launch { settingsStore.setPrewarmModel(enabled) }
+    }
+
+    fun setWebGrounding(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setWebGrounding(enabled) }
     }
 
     fun benchmarkModel() {

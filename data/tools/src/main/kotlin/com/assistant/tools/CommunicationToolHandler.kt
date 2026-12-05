@@ -4,7 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.telephony.TelephonyManager
 import com.assistant.model.ToolCall
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -55,7 +57,7 @@ internal class CommunicationToolHandler(
         if (resolved is ToolOutcome) return resolved
         val contact = resolved as ContactEntry
 
-        val digits = ContactResolver.whatsappDigits(contact.phoneNumber)
+        val digits = ContactResolver.whatsappDigits(contact.phoneNumber, deviceCountryIso())
         val query = buildString {
             append("whatsapp://send?")
             if (digits.isNotBlank()) append("phone=${Uri.encode(digits)}&")
@@ -101,12 +103,19 @@ internal class CommunicationToolHandler(
         }
         return when (val res = withContext(Dispatchers.IO) { contactLookupProvider()(rawRecipient) }) {
             is ContactLookupResult.Resolved -> res.contact
-            is ContactLookupResult.Ambiguous -> ToolOutcome.Disambiguate(
-                toolId = toolId,
-                slotName = "recipient",
-                prompt = "Which $rawRecipient did you want to $actionVerb?",
-                options = res.candidates.take(4).map { it.displayName } + "Cancel",
-            )
+            is ContactLookupResult.Ambiguous -> {
+                val prompt = if (res.candidates.size == 1) {
+                    "Did you mean ${res.candidates.first().displayName}?"
+                } else {
+                    "Which $rawRecipient did you want to $actionVerb?"
+                }
+                ToolOutcome.Disambiguate(
+                    toolId = toolId,
+                    slotName = "recipient",
+                    prompt = prompt,
+                    options = res.candidates.take(4).map { it.displayName } + "Cancel",
+                )
+            }
             is ContactLookupResult.NotFound -> ToolOutcome.Failed(
                 toolId,
                 "I couldn't find $rawRecipient in your contacts",
@@ -117,6 +126,13 @@ internal class CommunicationToolHandler(
                 message = "Allow contacts access so I can find $rawRecipient",
             )
         }
+    }
+
+    private fun deviceCountryIso(): String? {
+        val tm = context.getSystemService(TelephonyManager::class.java)
+        return tm?.networkCountryIso?.takeIf { it.length == 2 }
+            ?: tm?.simCountryIso?.takeIf { it.length == 2 }
+            ?: Locale.getDefault().country.takeIf { it.length == 2 }
     }
 
     private fun firstInstalled(vararg packages: String): String? =

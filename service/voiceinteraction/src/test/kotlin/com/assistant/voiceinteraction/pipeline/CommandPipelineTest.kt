@@ -196,4 +196,29 @@ class CommandPipelineTest {
         assertThat(aiResult).isInstanceOf(CommandResult.Chat::class.java)
         assertThat((aiResult as CommandResult.Chat).text).isEqualTo("AI answer")
     }
+
+    @Test
+    fun `webGrounding feeds grounded prompt to LLM and tags reply with Web`() = runBlocking {
+        var receivedPrompt = ""
+        val recordingEngine = object : LlmEngine {
+            override val isReady: Boolean = true
+            override val modelLabel: String = "Gemma 1B"
+            override suspend fun complete(prompt: String, maxOutputTokens: Int): String {
+                receivedPrompt = prompt
+                return "Summarized live web answer."
+            }
+            override fun close() = Unit
+        }
+        val p = CommandPipeline(
+            resolver = IntentResolver(clock = clock),
+            executor = executor,
+            ai = { recordingEngine },
+            webGrounding = { q -> "Web results: Pixel 10 launched.\nUser question: $q" },
+        )
+
+        val result = p.handle("what is the latest Pixel phone?") as CommandResult.Chat
+        assertThat(receivedPrompt).contains("Web results: Pixel 10 launched.")
+        assertThat(result.text).isEqualTo("Summarized live web answer.")
+        assertThat(result.modelLabel).isEqualTo("Gemma 1B · Web")
+    }
 }

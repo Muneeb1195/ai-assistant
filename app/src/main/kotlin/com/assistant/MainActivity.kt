@@ -167,6 +167,7 @@ class MainActivity : ComponentActivity() {
                             onPreviewVoice = viewModel::previewVoice,
                             onDevTracesChange = viewModel::setShowDeveloperTraces,
                             onPrewarmChange = viewModel::setPrewarmModel,
+                            onWebGroundingChange = viewModel::setWebGrounding,
                             onBenchmark = viewModel::benchmarkModel,
                         )
                     }

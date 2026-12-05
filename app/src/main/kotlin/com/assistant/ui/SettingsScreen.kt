@@ -51,6 +51,7 @@ fun SettingsScreen(
     onPreviewVoice: (String?) -> Unit,
     onDevTracesChange: (Boolean) -> Unit,
     onPrewarmChange: (Boolean) -> Unit,
+    onWebGroundingChange: (Boolean) -> Unit,
     onBenchmark: () -> Unit,
 ) {
     Scaffold(
@@ -232,6 +233,12 @@ fun SettingsScreen(
                     }
                 }
 
+                SettingToggleRow(
+                    title = "Web search grounding",
+                    subtitle = "Search the web for up-to-date answers and summarize them with your AI model",
+                    checked = state.settings.webGroundingEnabled,
+                    onCheckedChange = onWebGroundingChange,
+                )
                 SettingToggleRow(
                     title = "Pre-warm AI on launch",
                     subtitle = "Off keeps startup instant and RAM near zero until needed",

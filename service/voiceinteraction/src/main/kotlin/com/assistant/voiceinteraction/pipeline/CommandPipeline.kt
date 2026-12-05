@@ -69,6 +69,7 @@ class CommandPipeline(
     private val ai: () -> LlmEngine? = { null },
     private val ensureAi: (suspend () -> LlmEngine?)? = null,
     private val quickAnswer: (suspend (String) -> String?)? = null,
+    private val webGrounding: (suspend (String) -> String?)? = null,
 ) {
     @Volatile
     private var pending: PendingClarification? = null
@@ -172,10 +173,17 @@ class CommandPipeline(
                     engine = ensureAi.invoke()
                 }
                 if (engine != null && engine.isReady) {
+                    val groundedPrompt = if (webGrounding != null) {
+                        emit(PipelineEvent.AiLoading("Searching the web…"))
+                        webGrounding.invoke(text)
+                    } else null
+                    val promptToSend = groundedPrompt ?: text
+                    val modelBadge = if (groundedPrompt != null) "${engine.modelLabel} · Web" else engine.modelLabel
+
                     val accumulated = StringBuilder()
                     var declineReason: String? = null
                     try {
-                        engine.streamComplete(text, DEFAULT_MAX_OUTPUT_TOKENS).collect { chunk ->
+                        engine.streamComplete(promptToSend, DEFAULT_MAX_OUTPUT_TOKENS).collect { chunk ->
                             if (chunk.isNotEmpty()) {
                                 accumulated.append(chunk)
                                 emit(PipelineEvent.ChatDelta(text, chunk, accumulated.toString()))
@@ -195,7 +203,7 @@ class CommandPipeline(
                                 CommandResult.Chat(
                                     utterance = text,
                                     text = answer,
-                                    modelLabel = engine.modelLabel,
+                                    modelLabel = modelBadge,
                                 )
                             )
                         )

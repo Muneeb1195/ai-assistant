@@ -80,8 +80,8 @@ object ContactResolver {
     }
 
     /**
-     * Queries distinct contact display names (starred first) for speech-recognition biasing.
-     * Returns an empty list if `READ_CONTACTS` is not granted.
+     * Queries distinct contact display names AND first names (starred first) for
+     * speech-recognition biasing so both "Muneeb" and "Muneeb Ur Rehman" are biased.
      */
     fun listDisplayNames(context: Context, maxCount: Int = 200): List<String> {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS)
@@ -101,7 +101,10 @@ object ContactResolver {
                 val idx = cursor.getColumnIndex(ContactsContract.Contacts.DISPLAY_NAME_PRIMARY)
                 if (idx >= 0) {
                     while (cursor.moveToNext() && names.size < maxCount) {
-                        cursor.getString(idx)?.trim()?.takeIf { it.isNotEmpty() }?.let(names::add)
+                        val full = cursor.getString(idx)?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                        val first = full.substringBefore(' ').trim()
+                        if (first.length >= 3 && names.size < maxCount) names += first
+                        if (names.size < maxCount) names += full
                     }
                 }
             }
@@ -134,7 +137,32 @@ object ContactResolver {
         if (wordMatches.size == 1) return ContactLookupResult.Resolved(wordMatches.first())
         if (wordMatches.size > 1) return ContactLookupResult.Ambiguous(wordMatches.take(5))
 
-        // 3. Prefix match on first name (e.g. "mune" -> "Muneeb") when query >= 3 chars
+        // 3. Exact South Asian / Urdu / Arabic phonetic-skeleton match
+        //    (e.g. Munib/Moneeb -> Muneeb, Osman -> Usman, Kasim -> Qasim, Humza -> Hamza, Aisha -> Ayesha)
+        if (query.length >= 3) {
+            val queryKeys = queryWords.map { phoneticKey(it) }.filter { it.length >= 2 }
+            if (queryKeys.isNotEmpty()) {
+                val phoneticMatches = contacts.filter { entry ->
+                    val entryWords = normalise(entry.displayName).split(' ').filter { it.length >= 3 }
+                    if (queryWords.size == 1) {
+                        val qk = queryKeys[0]
+                        entryWords.any { ew ->
+                            phoneticKey(ew) == qk && kotlin.math.abs(ew.length - queryWords[0].length) <= 2
+                        }
+                    } else {
+                        queryWords.zip(queryKeys).all { (qw, qk) ->
+                            entryWords.any { ew ->
+                                phoneticKey(ew) == qk && kotlin.math.abs(ew.length - qw.length) <= 2
+                            }
+                        }
+                    }
+                }
+                if (phoneticMatches.size == 1) return ContactLookupResult.Resolved(phoneticMatches.first())
+                if (phoneticMatches.size > 1) return ContactLookupResult.Ambiguous(phoneticMatches.take(5))
+            }
+        }
+
+        // 4. Prefix match on first name (e.g. "mune" -> "Muneeb") when query >= 3 chars
         if (query.length >= 3) {
             val prefixMatches = contacts.filter { entry ->
                 val words = normalise(entry.displayName).split(' ').filter { it.isNotEmpty() }
@@ -144,26 +172,30 @@ object ContactResolver {
             if (prefixMatches.size in 2..5) return ContactLookupResult.Ambiguous(prefixMatches)
         }
 
-        // 4. Jaro-Winkler fuzzy match (>= 0.85) for ASR/spelling variants (Ahmad/Ahmed, Munib/Muneeb)
+        // 5. Safe Jaro-Winkler fuzzy fallback (>= 0.80 on normalized or phonetic key):
+        //    NEVER silently auto-resolve a loose fuzzy guess — always ask confirmation chips
+        //    ("Did you mean X?") so an ASR misspelling cannot message the wrong person.
         if (query.length >= 3) {
+            val queryPhonetic = phoneticKey(query)
             val scored = contacts.mapNotNull { entry ->
                 val normName = normalise(entry.displayName)
                 val fullScore = jaroWinkler(query, normName)
                 val bestWordScore = normName.split(' ')
                     .filter { it.length >= 3 }
-                    .maxOfOrNull { jaroWinkler(query, it) } ?: 0.0
+                    .maxOfOrNull { word ->
+                        max(jaroWinkler(query, word), jaroWinkler(queryPhonetic, phoneticKey(word)) * 0.96)
+                    } ?: 0.0
                 val best = max(fullScore, bestWordScore)
-                if (best >= FUZZY_THRESHOLD) entry to best else null
+                if (best >= FUZZY_CONFIRM_THRESHOLD) entry to best else null
             }.sortedByDescending { it.second }
 
             if (scored.isNotEmpty()) {
                 val topScore = scored.first().second
-                val nearTop = scored.filter { topScore - it.second <= 0.03 }.map { it.first }
-                return if (nearTop.size == 1) {
-                    ContactLookupResult.Resolved(nearTop.first())
-                } else {
-                    ContactLookupResult.Ambiguous(nearTop.take(5))
-                }
+                val candidates = scored
+                    .filter { topScore - it.second <= 0.06 }
+                    .map { it.first }
+                    .take(4)
+                return ContactLookupResult.Ambiguous(candidates)
             }
         }
 
@@ -177,7 +209,69 @@ object ContactResolver {
         return if (hasPlus) "+$digits" else digits
     }
 
-    fun whatsappDigits(phone: String): String = phone.filter { it.isDigit() }
+    /**
+     * Converts a contact phone number into international digits without `+` for
+     * `whatsapp://send?phone=...`. Local numbers starting with `0` (e.g. Pakistani
+     * `0300-1234567`) are expanded using [defaultCountryIso] (`PK` -> `923001234567`).
+     */
+    fun whatsappDigits(phone: String, defaultCountryIso: String? = null): String {
+        val trimmed = phone.trim()
+        var digits = trimmed.filter { it.isDigit() }
+        if (digits.isEmpty()) return ""
+        if (trimmed.startsWith("+")) return digits
+        if (digits.startsWith("00") && digits.length > 6) return digits.drop(2)
+        if (digits.startsWith("0") && digits.length in 9..12) {
+            val cc = COUNTRY_CALLING_CODES[defaultCountryIso?.uppercase(Locale.ROOT)]
+            if (cc != null) {
+                return cc + digits.drop(1)
+            }
+        }
+        return digits
+    }
+
+    /**
+     * South Asian / Urdu / Arabic / English phonetic key for romanized names.
+     * Collapses common vowel & consonant spelling variants (ee/i, u/o, q/k, ph/f,
+     * kh/k, gh/g, ay/ai, double letters) while keeping distinct consonants apart
+     * (so e.g. Munir != Muneeb, Farhan != Furqan).
+     */
+    internal fun phoneticKey(rawWord: String): String {
+        var s = normalise(rawWord).replace(" ", "")
+        if (s.length < 3) return s
+        s = s
+            .replace("ph", "f")
+            .replace("kh", "k")
+            .replace("gh", "g")
+            .replace("sh", "s")
+            .replace("th", "t")
+            .replace("dh", "d")
+            .replace("zh", "z")
+            .replace("q", "k")
+            .replace("v", "w")
+            .replace(Regex("c(?=[eiy])"), "s")
+            .replace("c", "k")
+        if (s.length > 3 && s.endsWith("h") && s[s.length - 2] in "aeiouy") {
+            s = s.dropLast(1)
+        }
+        // Collapse consecutive duplicates ("ee" -> "e", "ss" -> "s", "ll" -> "l")
+        val dedup = StringBuilder(s.length)
+        for (ch in s) {
+            if (dedup.isEmpty() || dedup.last() != ch) dedup.append(ch)
+        }
+        val first = when (val c = dedup[0]) {
+            'o' -> 'u'
+            'e', 'y' -> 'i'
+            else -> c
+        }
+        val out = StringBuilder(dedup.length).append(first)
+        for (i in 1 until dedup.length) {
+            val ch = dedup[i]
+            if (ch !in "aeiouy" && out.last() != ch) {
+                out.append(ch)
+            }
+        }
+        return out.toString()
+    }
 
     internal fun normalise(text: String): String =
         Normalizer.normalize(text, Normalizer.Form.NFD)
@@ -223,8 +317,23 @@ object ContactResolver {
         return jaro + prefix * 0.1 * (1.0 - jaro)
     }
 
-    private const val FUZZY_THRESHOLD = 0.85
+    private const val FUZZY_CONFIRM_THRESHOLD = 0.80
     private val DIACRITICS = "\\p{Mn}".toRegex()
     private val NON_ALNUM = "[^a-z0-9]".toRegex()
     private val MULTI_SPACE = "\\s+".toRegex()
+    private val COUNTRY_CALLING_CODES = mapOf(
+        "PK" to "92",
+        "IN" to "91",
+        "BD" to "880",
+        "AE" to "971",
+        "SA" to "966",
+        "GB" to "44",
+        "US" to "1",
+        "CA" to "1",
+        "AU" to "61",
+        "DE" to "49",
+        "FR" to "33",
+        "TR" to "90",
+        "MY" to "60",
+    )
 }

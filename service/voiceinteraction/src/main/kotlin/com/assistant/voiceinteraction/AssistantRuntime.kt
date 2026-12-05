@@ -7,6 +7,8 @@ import com.assistant.llm.config.AiProvider
 import com.assistant.llm.config.AiSettingsStore
 import com.assistant.tools.QuickWebClient
 import com.assistant.tools.ToolExecutor
+import com.assistant.tools.WebGroundingDecider
+import com.assistant.tools.WebSearchClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -49,6 +51,24 @@ object AssistantRuntime {
     @Volatile
     var quickAnswer: (suspend (String) -> String?)? = { query ->
         withContext(Dispatchers.IO) { QuickWebClient.instantAnswer(query) }
+    }
+
+    /**
+     * Live web-search grounding hook for active LLMs (e.g. 1B local Gemma/Qwen).
+     * Returns a compact grounded prompt when web grounding is enabled and the
+     * question benefits from fresh online information, or `null` to answer directly.
+     */
+    @Volatile
+    var webGrounding: (suspend (String) -> String?)? = { query ->
+        val enabled = settingsStoreRef?.current()?.webGroundingEnabled ?: true
+        if (!enabled || !WebGroundingDecider.shouldSearch(query)) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                val snippets = WebSearchClient.search(query)
+                if (snippets.isEmpty()) null else WebSearchClient.buildGroundedPrompt(query, snippets)
+            }
+        }
     }
 
     private val _engineStatus = MutableStateFlow(EngineStatus())

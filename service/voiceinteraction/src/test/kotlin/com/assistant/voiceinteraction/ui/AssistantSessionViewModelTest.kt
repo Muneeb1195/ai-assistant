@@ -38,6 +38,7 @@ class AssistantSessionViewModelTest {
         AssistantRuntime.releaseModels()
         AssistantRuntime.install(resolver = resolver, executor = executor)
         AssistantRuntime.quickAnswer = null
+        AssistantRuntime.webGrounding = null
     }
 
     @Test
